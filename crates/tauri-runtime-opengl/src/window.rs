@@ -117,6 +117,7 @@ pub struct WindowEntry {
   pub(crate) last_frame: Instant,
   pub(crate) created_at: Instant,
   pub(crate) screenshot_taken: bool,
+  pub(crate) pointer_cursor: bool,
   pub(crate) destroyed: bool,
 }
 
@@ -147,6 +148,15 @@ impl WindowEntry {
     self.ui.set_viewport(size.width, size.height, scale);
     let prepared = self.ui.prepare(now);
     self.next_deadline = prepared.next_deadline;
+    let wants_pointer = self.ui.wants_pointer_cursor();
+    if wants_pointer != self.pointer_cursor {
+      self.pointer_cursor = wants_pointer;
+      self.window.set_cursor(if wants_pointer {
+        winit::window::CursorIcon::Pointer
+      } else {
+        winit::window::CursorIcon::Default
+      });
+    }
     if let Err(err) = self.gl_context.make_current(&self.gl_surface) {
       log::error!("failed to make OpenGL context current: {err}");
       return;

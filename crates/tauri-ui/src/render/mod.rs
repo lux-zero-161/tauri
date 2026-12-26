@@ -21,8 +21,9 @@ use crate::{
   color::{Color, lerp},
   font::FontStore,
   geometry::{FontWeight, Rect, TextAlign},
+  theme::Theme,
   ui::{NodeState, Ui},
-  widget::{AnimationKind, ButtonKind, Icon, ImageSource, Node, WidgetId, WidgetKind},
+  widget::{AnimationKind, ButtonKind, Icon, ImageFit, ImageSource, Node, WidgetId, WidgetKind},
 };
 use atlas::{Atlas, AtlasRegion};
 
@@ -203,6 +204,7 @@ pub struct Renderer {
   vbo: glow::Buffer,
   ibo: glow::Buffer,
   atlas: Atlas,
+  atlas_size: u32,
   uniform_viewport: Option<glow::UniformLocation>,
   uniform_tex: Option<glow::UniformLocation>,
   vertices: Vec<Vertex>,
@@ -214,6 +216,8 @@ pub struct Renderer {
   viewport: (f32, f32),
   scale: f32,
   now: Instant,
+  started: Instant,
+  active_font: Option<String>,
   stats: RendererStats,
 }
 
@@ -425,6 +429,7 @@ impl Renderer {
         vbo,
         ibo,
         atlas,
+        atlas_size: options.atlas_size.max(64),
         uniform_viewport,
         uniform_tex,
         vertices: Vec::with_capacity(4096),
@@ -436,6 +441,8 @@ impl Renderer {
         viewport: (1.0, 1.0),
         scale: 1.0,
         now: Instant::now(),
+        started: Instant::now(),
+        active_font: None,
         stats: RendererStats::default(),
       })
     }
@@ -577,6 +584,18 @@ impl Renderer {
       self.render_node(gl, node, ui, &mut fonts, base);
     }
     self.flush(gl);
+    if let Some(modal) = &ui.modal {
+      let scrim = Rect::new(0.0, 0.0, self.viewport.0, self.viewport.1);
+      self.rounded_rect(
+        scrim,
+        Color::rgba(0.0, 0.0, 0.0, 0.55),
+        0.0,
+        0.0,
+        Color::TRANSPARENT,
+      );
+      self.render_node(gl, &modal.panel, ui, &mut fonts, Visual::default());
+      self.flush(gl);
+    }
     self.draw_overlays(gl, ui, &mut fonts);
     self.flush(gl);
 
@@ -779,18 +798,19 @@ impl Renderer {
     &mut self,
     gl: &glow::Context,
     fonts: &mut FontStore,
+    font: Option<&str>,
     ch: char,
     px: f32,
   ) -> Option<CachedGlyph> {
     let px = FontStore::quantize_px(px);
-    let entry = fonts.entry(None)?;
+    let entry = fonts.entry(font)?;
     let font_id = entry.id;
     let key = Self::glyph_key(font_id, ch, px);
     if let Some(glyph) = self.glyph_cache.get(&key) {
       self.stats.glyph_cache_hits += 1;
       return Some(*glyph);
     }
-    let (metrics, bitmap) = fonts.entry(None)?.font.rasterize(ch, px);
+    let (metrics, bitmap) = fonts.entry(font)?.font.rasterize(ch, px);
     let mut region = None;
     if metrics.width > 0 && metrics.height > 0 && metrics.width <= 1000 && metrics.height <= 1000 {
       let mut rgba = Vec::with_capacity(bitmap.len() * 4);
@@ -798,7 +818,7 @@ impl Renderer {
         rgba.extend_from_slice(&[255, 255, 255, *coverage]);
       }
       let (padded, pw, ph) = Atlas::padded(metrics.width as u32, metrics.height as u32, &rgba);
-      if let Some(outer) = self.atlas.alloc(pw, ph) {
+      if let Some(outer) = self.alloc_atlas(gl, pw, ph) {
         self.atlas.upload(gl, outer, &padded);
         region = Some(AtlasRegion {
           x: outer.x + 1,
@@ -840,8 +860,9 @@ impl Renderer {
     let overdraw = weight.overdraw();
     let mut pen_x = x + extra_offset;
     let start_x = pen_x;
+    let font = self.active_font.clone();
     for ch in text.chars() {
-      let Some(glyph) = self.ensure_glyph(gl, fonts, ch, px) else {
+      let Some(glyph) = self.ensure_glyph(gl, fonts, font.as_deref(), ch, px) else {
         break;
       };
       if let Some(region) = glyph.region {
@@ -860,7 +881,7 @@ impl Renderer {
   }
 
   fn text_width(&self, fonts: &mut FontStore, text: &str, px: f32) -> f32 {
-    fonts.line_width(None, text, px)
+    fonts.line_width(self.active_font.as_deref(), text, px)
   }
 
   // -------------------------------------------------------------------
@@ -931,6 +952,7 @@ impl Renderer {
     let theme = &ui.theme;
     let state = ui.state(node.id);
     let own = Self::node_visual(node, state, self.now);
+    self.active_font = node.font.clone();
     let alpha = inherited.alpha * own.alpha;
     if alpha <= 0.002 {
       return;
@@ -1074,7 +1096,7 @@ impl Renderer {
       } => {
         let color = color.unwrap_or(theme.text);
         let px = FontStore::quantize_px(size * s);
-        let (ascent, line_h) = fonts.line_metrics(None, px);
+        let (ascent, line_h) = fonts.line_metrics(self.active_font.as_deref(), px);
         let text_x = rect.x + pad_left;
         let avail = (rect.width - style.padding.horizontal() * s).max(0.0);
         for (i, line) in node.layout.lines.iter().enumerate() {
@@ -1176,7 +1198,7 @@ impl Renderer {
           );
         }
         let px = FontStore::quantize_px(15.0 * s);
-        let (ascent, line_h) = fonts.line_metrics(None, px);
+        let (ascent, line_h) = fonts.line_metrics(self.active_font.as_deref(), px);
         let text_w = self.text_width(fonts, label, px);
         let tx = rect.x + (rect.width - text_w) * 0.5;
         let ty = rect.y + (rect.height - line_h) * 0.5 + ascent;
@@ -1193,92 +1215,47 @@ impl Renderer {
           0.0,
         );
       }
-      WidgetKind::TextInput { placeholder, .. } => {
+      WidgetKind::TextInput {
+        placeholder,
+        masked,
+        ..
+      } => {
         let state = state.cloned().unwrap_or_default();
-        let bg = theme.input_bg;
-        let border_color = if focused {
-          theme.accent
-        } else {
-          theme.border.mix(theme.border_strong, hover)
-        };
-        let border_w = if focused { 2.0 * s } else { 1.0 * s };
-        self.rounded_rect(
+        let show_caret = focused && ui.caret_visible(self.now);
+        self.render_text_field(
+          gl,
+          theme,
+          fonts,
+          node,
+          &state,
           rect,
-          bg.fade(alpha),
-          radius,
-          border_w,
-          border_color.fade(alpha),
+          placeholder,
+          *masked,
+          false,
+          focused,
+          hover,
+          alpha,
+          show_caret,
         );
-        if focused {
-          self.rounded_rect(
-            rect,
-            Color::TRANSPARENT,
-            radius + 2.0 * s,
-            2.0 * s,
-            theme.focus_ring.fade(alpha * 0.7),
-          );
-        }
-        let px = FontStore::quantize_px(15.0 * s);
-        let (ascent, line_h) = fonts.line_metrics(None, px);
-        let baseline = rect.y + (rect.height - line_h) * 0.5 + ascent;
-        let text_left = rect.x + 12.0 * s;
-        let inner_rect = Rect::new(
-          rect.x + 2.0 * s,
-          rect.y + 2.0 * s,
-          (rect.width - 4.0 * s).max(0.0),
-          (rect.height - 4.0 * s).max(0.0),
+      }
+      WidgetKind::TextArea { placeholder, .. } => {
+        let state = state.cloned().unwrap_or_default();
+        let show_caret = focused && ui.caret_visible(self.now);
+        self.render_text_field(
+          gl,
+          theme,
+          fonts,
+          node,
+          &state,
+          rect,
+          placeholder,
+          false,
+          true,
+          focused,
+          hover,
+          alpha,
+          show_caret,
         );
-        // Horizontal scroll so the caret stays visible.
-        let prefix = &state.text[..state.cursor.min(state.text.len())];
-        let cursor_x_phys =
-          fonts.line_width(None, prefix, px) + if state.text.is_empty() { 0.0 } else { 0.0 };
-        let visible_w = (inner_rect.width - 24.0 * s).max(1.0);
-        let scroll_x = (cursor_x_phys - visible_w + 4.0 * s).max(0.0);
-        self.push_clip(gl, inner_rect);
-        if state.text.is_empty() {
-          self.draw_text(
-            gl,
-            fonts,
-            placeholder,
-            text_left,
-            baseline,
-            px,
-            theme.text_muted,
-            FontWeight::Regular,
-            alpha,
-            0.0,
-          );
-        } else {
-          self.draw_text(
-            gl,
-            fonts,
-            &state.text,
-            text_left - scroll_x,
-            baseline,
-            px,
-            theme.text,
-            FontWeight::Regular,
-            alpha,
-            0.0,
-          );
-        }
-        if focused && ui.caret_visible(self.now) {
-          let caret_x = text_left - scroll_x + cursor_x_phys;
-          let caret = Rect::new(
-            caret_x,
-            rect.y + 9.0 * s,
-            1.6 * s,
-            (rect.height - 18.0 * s).max(1.0),
-          );
-          self.rounded_rect(
-            caret,
-            theme.text.fade(alpha),
-            1.0 * s,
-            0.0,
-            Color::TRANSPARENT,
-          );
-        }
-        self.pop_clip(gl);
       }
       WidgetKind::Checkbox { label, .. } => {
         let checked = state.map(|s| s.checked).unwrap_or(false);
@@ -1321,7 +1298,7 @@ impl Renderer {
           }
         }
         let px = FontStore::quantize_px(15.0 * s);
-        let (ascent, line_h) = fonts.line_metrics(None, px);
+        let (ascent, line_h) = fonts.line_metrics(self.active_font.as_deref(), px);
         let tx = rect.x + 27.0 * s;
         let ty = rect.y + (rect.height - line_h) * 0.5 + ascent;
         self.draw_text(
@@ -1379,7 +1356,7 @@ impl Renderer {
           );
         }
         let px = FontStore::quantize_px(15.0 * s);
-        let (ascent, line_h) = fonts.line_metrics(None, px);
+        let (ascent, line_h) = fonts.line_metrics(self.active_font.as_deref(), px);
         let tx = rect.x + 27.0 * s;
         let ty = rect.y + (rect.height - line_h) * 0.5 + ascent;
         self.draw_text(
@@ -1412,7 +1389,7 @@ impl Renderer {
         );
         let selected = options.get(state.index).map(String::as_str).unwrap_or("");
         let px = FontStore::quantize_px(15.0 * s);
-        let (ascent, line_h) = fonts.line_metrics(None, px);
+        let (ascent, line_h) = fonts.line_metrics(self.active_font.as_deref(), px);
         let baseline = rect.y + (rect.height - line_h) * 0.5 + ascent;
         let text_left = rect.x + 12.0 * s;
         let inner = Rect::new(
@@ -1446,9 +1423,48 @@ impl Renderer {
           self.textured_rect(icon_rect, region, theme.text_muted.fade(alpha), 0.0);
         }
       }
-      WidgetKind::Image { source, .. } => {
+      WidgetKind::Image { source, fit, .. } => {
         if let Some(region) = self.ensure_image(gl, node.id, source) {
-          self.textured_rect(rect, region, Color::WHITE.with_alpha(alpha), radius);
+          let rw = region.w.max(1) as f32;
+          let rh = region.h.max(1) as f32;
+          let draw_rect = match fit {
+            ImageFit::Stretch => rect,
+            ImageFit::Contain => {
+              let scale = (rect.width / rw).min(rect.height / rh);
+              let w = rw * scale;
+              let h = rh * scale;
+              Rect::new(
+                rect.x + (rect.width - w) * 0.5,
+                rect.y + (rect.height - h) * 0.5,
+                w,
+                h,
+              )
+            }
+            ImageFit::Cover => {
+              let scale = (rect.width / rw).max(rect.height / rh);
+              let w = rw * scale;
+              let h = rh * scale;
+              Rect::new(
+                rect.x + (rect.width - w) * 0.5,
+                rect.y + (rect.height - h) * 0.5,
+                w,
+                h,
+              )
+            }
+          };
+          let cover = *fit == ImageFit::Cover;
+          if cover {
+            self.push_clip(gl, rect);
+          }
+          self.textured_rect(
+            draw_rect,
+            region,
+            Color::WHITE.with_alpha(alpha),
+            if cover { 0.0 } else { radius },
+          );
+          if cover {
+            self.pop_clip(gl);
+          }
         }
       }
       WidgetKind::Icon { icon, color, .. } => {
@@ -1457,7 +1473,542 @@ impl Renderer {
           self.textured_rect(rect, region, tint.with_alpha(tint.a * alpha), 0.0);
         }
       }
+      WidgetKind::Switch { label, .. } => {
+        let checked = state.map(|s| s.checked).unwrap_or(false);
+        let t = state
+          .map(|s| s.toggle_t)
+          .unwrap_or(if checked { 1.0 } else { 0.0 })
+          .clamp(0.0, 1.0);
+        let track_w = 38.0 * s;
+        let track_h = 22.0 * s;
+        let track = Rect::new(
+          rect.x,
+          rect.y + (rect.height - track_h) * 0.5,
+          track_w,
+          track_h,
+        );
+        let off_bg = theme.surface_active;
+        let on_bg = theme.accent.mix(theme.accent_hover, hover.clamp(0.0, 1.0));
+        let bg = off_bg.mix(on_bg, t);
+        let border = if checked {
+          theme.accent
+        } else {
+          theme.border_strong
+        };
+        self.rounded_rect(
+          track,
+          bg.fade(alpha),
+          track_h * 0.5,
+          1.5 * s,
+          border.fade(alpha),
+        );
+        if focused {
+          self.rounded_rect(
+            track,
+            Color::TRANSPARENT,
+            track_h * 0.5 + 2.0 * s,
+            2.0 * s,
+            theme.focus_ring.fade(alpha * 0.8),
+          );
+        }
+        let knob_d = 16.0 * s;
+        let knob_x = track.x + 3.0 * s + (track_w - knob_d - 6.0 * s) * t;
+        let knob = Rect::new(knob_x, track.y + (track_h - knob_d) * 0.5, knob_d, knob_d);
+        self.rounded_rect(
+          knob,
+          theme.accent_text.fade(alpha),
+          knob_d * 0.5,
+          0.0,
+          Color::TRANSPARENT,
+        );
+        let px = FontStore::quantize_px(15.0 * s);
+        let (ascent, line_h) = fonts.line_metrics(self.active_font.as_deref(), px);
+        let baseline = rect.y + (rect.height - line_h) * 0.5 + ascent;
+        self.draw_text(
+          gl,
+          fonts,
+          label,
+          rect.x + 47.0 * s,
+          baseline,
+          px,
+          theme.text,
+          FontWeight::Regular,
+          alpha,
+          0.0,
+        );
+      }
+      WidgetKind::Slider { min, max, .. } => {
+        let state = state.cloned().unwrap_or_default();
+        let value = state.slider_value.clamp(*min, *max);
+        let frac = if *max > *min {
+          (value - *min) / (*max - *min)
+        } else {
+          0.0
+        };
+        let track_left = rect.x + 8.0 * s;
+        let track_w = (rect.width - 16.0 * s).max(1.0);
+        let cy = rect.y + rect.height * 0.5;
+        let track_h = 5.0 * s;
+        let track = Rect::new(track_left, cy - track_h * 0.5, track_w, track_h);
+        self.rounded_rect(
+          track,
+          theme.surface_active.fade(alpha),
+          track_h * 0.5,
+          0.0,
+          Color::TRANSPARENT,
+        );
+        let fill_w = track_w * frac;
+        if fill_w > 0.5 {
+          let fill = Rect::new(track_left, cy - track_h * 0.5, fill_w, track_h);
+          self.rounded_rect(
+            fill,
+            theme
+              .accent
+              .mix(theme.accent_hover, hover.clamp(0.0, 1.0))
+              .fade(alpha),
+            track_h * 0.5,
+            0.0,
+            Color::TRANSPARENT,
+          );
+        }
+        let knob_d = 16.0 * s;
+        let knob_x = track_left + track_w * frac - knob_d * 0.5;
+        let knob = Rect::new(knob_x, cy - knob_d * 0.5, knob_d, knob_d);
+        if focused {
+          self.rounded_rect(
+            knob,
+            Color::TRANSPARENT,
+            knob_d * 0.5 + 2.0 * s,
+            2.0 * s,
+            theme.focus_ring.fade(alpha * 0.8),
+          );
+        }
+        self.rounded_rect(
+          knob,
+          theme.accent_text.mix(theme.accent, 0.15).fade(alpha),
+          knob_d * 0.5,
+          2.0 * s,
+          theme.accent.fade(alpha),
+        );
+      }
+      WidgetKind::Progress { value } => {
+        let v = value.clamp(0.0, 1.0);
+        self.rounded_rect(
+          rect,
+          theme.surface_active.fade(alpha),
+          rect.height * 0.5,
+          0.0,
+          Color::TRANSPARENT,
+        );
+        if v > 0.0 {
+          let fill_w = rect.width * v;
+          let fill = Rect::new(
+            rect.x,
+            rect.y,
+            fill_w.max(rect.height.min(fill_w)),
+            rect.height,
+          );
+          self.rounded_rect(
+            fill,
+            theme.accent.fade(alpha),
+            rect.height * 0.5,
+            0.0,
+            Color::TRANSPARENT,
+          );
+        }
+      }
+      WidgetKind::Tabs { tabs, .. } => {
+        let state = state.cloned().unwrap_or_default();
+        let px = FontStore::quantize_px(15.0 * s);
+        let (ascent, line_h) = fonts.line_metrics(self.active_font.as_deref(), px);
+        let baseline = rect.y + (rect.height - line_h) * 0.5 + ascent;
+        let mut x = rect.x;
+        for (i, tab) in tabs.iter().enumerate() {
+          let text_w = fonts.line_width(self.active_font.as_deref(), tab, px);
+          let tab_w = text_w + 24.0 * s;
+          let tab_rect = Rect::new(x, rect.y, tab_w, rect.height);
+          let selected = state.index == i;
+          if selected {
+            self.rounded_rect(
+              tab_rect,
+              theme.surface_hover.fade(alpha),
+              8.0 * s,
+              1.0 * s,
+              theme.border.fade(alpha),
+            );
+          } else if hover > 0.05 && focused {
+            self.rounded_rect(
+              tab_rect,
+              theme.surface_hover.fade(alpha * hover * 0.5),
+              8.0 * s,
+              0.0,
+              Color::TRANSPARENT,
+            );
+          }
+          self.draw_text(
+            gl,
+            fonts,
+            tab,
+            x + 12.0 * s,
+            baseline,
+            px,
+            if selected {
+              theme.text
+            } else {
+              theme.text_muted
+            },
+            if selected {
+              FontWeight::Semibold
+            } else {
+              FontWeight::Regular
+            },
+            alpha,
+            0.0,
+          );
+          x += tab_w + 4.0 * s;
+        }
+      }
+      WidgetKind::Collapsible { title, .. } => {
+        let open = state.map(|s| s.open).unwrap_or(false);
+        let header_h = 36.0 * s;
+        if hover > 0.01 {
+          let hb = Rect::new(
+            rect.x + 2.0 * s,
+            rect.y + 2.0 * s,
+            (rect.width - 4.0 * s).max(0.0),
+            header_h - 4.0 * s,
+          );
+          self.rounded_rect(
+            hb,
+            theme.surface_hover.fade(alpha * hover.clamp(0.0, 1.0)),
+            6.0 * s,
+            0.0,
+            Color::TRANSPARENT,
+          );
+        }
+        if let Some(region) = self.ensure_icon(
+          gl,
+          if open {
+            Icon::ChevronDown
+          } else {
+            Icon::ChevronRight
+          },
+        ) {
+          let icon_size = 14.0 * s;
+          let icon_rect = Rect::new(
+            rect.x + node.style.padding.left * s,
+            rect.y + (header_h - icon_size) * 0.5,
+            icon_size,
+            icon_size,
+          );
+          self.textured_rect(icon_rect, region, theme.text_muted.fade(alpha), 0.0);
+        }
+        let px = FontStore::quantize_px(15.0 * s);
+        let (ascent, line_h) = fonts.line_metrics(self.active_font.as_deref(), px);
+        let baseline = rect.y + (header_h - line_h) * 0.5 + ascent;
+        self.draw_text(
+          gl,
+          fonts,
+          title,
+          rect.x + (node.style.padding.left + 22.0) * s,
+          baseline,
+          px,
+          theme.text,
+          FontWeight::Semibold,
+          alpha,
+          0.0,
+        );
+        if open {
+          for child in &node.children {
+            self.render_node(gl, child, ui, fonts, child_vis);
+          }
+        }
+      }
+      WidgetKind::Spinner { .. } => {
+        let elapsed = self
+          .now
+          .saturating_duration_since(self.started)
+          .as_secs_f32();
+        let (cx, cy) = rect.center();
+        let radius = (rect.width * 0.5 - 3.0 * s).max(1.0);
+        let dots = 10usize;
+        let rotation = elapsed * 2.6;
+        for i in 0..dots {
+          let angle = rotation + i as f32 / dots as f32 * std::f32::consts::TAU;
+          let (sin, cos) = angle.sin_cos();
+          let dot_size = 4.0 * s;
+          let dot = Rect::new(
+            cx + cos * radius - dot_size * 0.5,
+            cy + sin * radius - dot_size * 0.5,
+            dot_size,
+            dot_size,
+          );
+          let alpha_i = 0.15 + 0.85 * (((i as f32) / dots as f32 + elapsed * 1.5) % 1.0);
+          self.rounded_rect(
+            dot,
+            theme.accent.with_alpha(alpha_i * alpha),
+            dot_size * 0.5,
+            0.0,
+            Color::TRANSPARENT,
+          );
+        }
+      }
     }
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  fn render_text_field(
+    &mut self,
+    gl: &glow::Context,
+    theme: &Theme,
+    fonts: &mut FontStore,
+    node: &Node,
+    state: &NodeState,
+    rect: Rect,
+    placeholder: &str,
+    masked: bool,
+    multiline: bool,
+    focused: bool,
+    hover: f32,
+    alpha: f32,
+    show_caret: bool,
+  ) {
+    let s = self.scale;
+    let radius = node.style.radius * s;
+    let pad = node.style.padding;
+    let bg = theme.input_bg;
+    let border_color = if focused {
+      theme.accent
+    } else {
+      theme.border.mix(theme.border_strong, hover)
+    };
+    let border_w = if focused { 2.0 * s } else { 1.0 * s };
+    self.rounded_rect(
+      rect,
+      bg.fade(alpha),
+      radius,
+      border_w,
+      border_color.fade(alpha),
+    );
+    if focused {
+      self.rounded_rect(
+        rect,
+        Color::TRANSPARENT,
+        radius + 2.0 * s,
+        2.0 * s,
+        theme.focus_ring.fade(alpha * 0.7),
+      );
+    }
+    let px = FontStore::quantize_px(15.0 * s);
+    let (ascent, line_h) = fonts.line_metrics(self.active_font.as_deref(), px);
+    let inner_rect = Rect::new(
+      rect.x + 2.0 * s,
+      rect.y + 2.0 * s,
+      (rect.width - 4.0 * s).max(0.0),
+      (rect.height - 4.0 * s).max(0.0),
+    );
+    let selection = Ui::selection_range(state);
+
+    if !multiline {
+      let text_left = rect.x + pad.left * s;
+      let display: String = if masked {
+        state.text.chars().map(|_| '•').collect()
+      } else {
+        state.text.clone()
+      };
+      let cursor_chars = state.text[..state.cursor.min(state.text.len())]
+        .chars()
+        .count();
+      let cursor_x_phys = {
+        let prefix: String = display.chars().take(cursor_chars).collect();
+        fonts.line_width(self.active_font.as_deref(), &prefix, px)
+      };
+      let visible_w = (inner_rect.width - pad.horizontal() * s).max(1.0);
+      let scroll_x = (cursor_x_phys - visible_w + 4.0 * s).max(0.0);
+      let baseline = rect.y + (rect.height - line_h) * 0.5 + ascent;
+      self.push_clip(gl, inner_rect);
+      if let Some((sel_s, sel_e)) = selection {
+        let count_up_to =
+          |byte_idx: usize| state.text[..byte_idx.min(state.text.len())].chars().count();
+        let width_to = |fonts: &mut FontStore, chars: usize| {
+          let prefix: String = display.chars().take(chars).collect();
+          fonts.line_width(self.active_font.as_deref(), &prefix, px)
+        };
+        let x1 = text_left - scroll_x + width_to(fonts, count_up_to(sel_s));
+        let x2 = text_left - scroll_x + width_to(fonts, count_up_to(sel_e));
+        if x2 > x1 {
+          let sel_rect = Rect::new(x1, rect.y + (rect.height - line_h) * 0.5, x2 - x1, line_h);
+          self.rounded_rect(
+            sel_rect,
+            theme.accent.with_alpha(0.35 * alpha),
+            2.0 * s,
+            0.0,
+            Color::TRANSPARENT,
+          );
+        }
+      }
+      if state.text.is_empty() {
+        self.draw_text(
+          gl,
+          fonts,
+          placeholder,
+          text_left,
+          baseline,
+          px,
+          theme.text_muted,
+          FontWeight::Regular,
+          alpha,
+          0.0,
+        );
+      } else {
+        self.draw_text(
+          gl,
+          fonts,
+          &display,
+          text_left - scroll_x,
+          baseline,
+          px,
+          theme.text,
+          FontWeight::Regular,
+          alpha,
+          0.0,
+        );
+      }
+      if show_caret {
+        let caret_x = text_left - scroll_x + cursor_x_phys;
+        let caret = Rect::new(
+          caret_x,
+          rect.y + (rect.height - line_h) * 0.5,
+          1.6 * s,
+          line_h,
+        );
+        self.rounded_rect(
+          caret,
+          theme.text.fade(alpha),
+          1.0 * s,
+          0.0,
+          Color::TRANSPARENT,
+        );
+      }
+      self.pop_clip(gl);
+    } else {
+      let lines = crate::ui::visual_lines(&state.text);
+      let visible_lines = ((inner_rect.height - pad.vertical() * s) / line_h)
+        .floor()
+        .max(1.0) as usize;
+      let cursor = state.cursor.min(state.text.len());
+      let cursor_line = lines
+        .iter()
+        .rposition(|(start, _)| *start <= cursor)
+        .unwrap_or(0);
+      let first_line = if cursor_line >= visible_lines {
+        cursor_line + 1 - visible_lines
+      } else {
+        0
+      };
+      let content_x = rect.x + pad.left * s;
+      let content_top = rect.y + pad.top * s - first_line as f32 * line_h;
+      self.push_clip(gl, inner_rect);
+      if state.text.is_empty() {
+        self.draw_text(
+          gl,
+          fonts,
+          placeholder,
+          content_x,
+          content_top + ascent,
+          px,
+          theme.text_muted,
+          FontWeight::Regular,
+          alpha,
+          0.0,
+        );
+      } else {
+        for (i, (line_start, line)) in lines.iter().enumerate() {
+          let baseline = content_top + i as f32 * line_h + ascent;
+          if baseline < rect.y - line_h || baseline > rect.bottom() + line_h {
+            continue;
+          }
+          if let Some((sel_s, sel_e)) = selection {
+            let line_end = *line_start + line.len();
+            let s0 = sel_s.max(*line_start);
+            let e0 = sel_e.min(line_end);
+            if e0 > s0 {
+              let x1 = content_x
+                + fonts.line_width(
+                  self.active_font.as_deref(),
+                  &state.text[*line_start..s0],
+                  px,
+                );
+              let x2 = content_x
+                + fonts.line_width(
+                  self.active_font.as_deref(),
+                  &state.text[*line_start..e0],
+                  px,
+                );
+              self.rounded_rect(
+                Rect::new(x1, baseline - ascent, (x2 - x1).max(1.0), line_h),
+                theme.accent.with_alpha(0.35 * alpha),
+                2.0 * s,
+                0.0,
+                Color::TRANSPARENT,
+              );
+            }
+          }
+          self.draw_text(
+            gl,
+            fonts,
+            line,
+            content_x,
+            baseline,
+            px,
+            theme.text,
+            FontWeight::Regular,
+            alpha,
+            0.0,
+          );
+        }
+      }
+      if show_caret {
+        if let Some((line_start, line)) = lines.get(cursor_line) {
+          let mut col = state.cursor.saturating_sub(*line_start).min(line.len());
+          while col > 0 && !line.is_char_boundary(col) {
+            col -= 1;
+          }
+          let cx = content_x + fonts.line_width(self.active_font.as_deref(), &line[..col], px);
+          let cy = content_top + cursor_line as f32 * line_h;
+          self.rounded_rect(
+            Rect::new(cx, cy + 1.0 * s, 1.6 * s, line_h),
+            theme.text.fade(alpha),
+            1.0 * s,
+            0.0,
+            Color::TRANSPARENT,
+          );
+        }
+      }
+      self.pop_clip(gl);
+    }
+  }
+
+  fn reset_atlas(&mut self, gl: &glow::Context) {
+    log::warn!("tauri-ui: texture atlas is full; resetting atlas caches");
+    unsafe {
+      gl.delete_texture(self.atlas.texture);
+    }
+    match Atlas::new(gl, self.atlas_size) {
+      Ok(atlas) => self.atlas = atlas,
+      Err(err) => log::error!("tauri-ui: failed to recreate atlas: {err}"),
+    }
+    self.glyph_cache.clear();
+    self.icon_cache.clear();
+    self.image_cache.clear();
+  }
+
+  fn alloc_atlas(&mut self, gl: &glow::Context, width: u32, height: u32) -> Option<AtlasRegion> {
+    if let Some(region) = self.atlas.alloc(width, height) {
+      return Some(region);
+    }
+    self.reset_atlas(gl);
+    self.atlas.alloc(width, height)
   }
 
   fn ensure_icon(&mut self, gl: &glow::Context, icon: Icon) -> Option<AtlasRegion> {
@@ -1466,7 +2017,7 @@ impl Renderer {
     }
     let size = icons::ICON_SIZE;
     let rgba = icons::rasterize(icon);
-    let region = self.atlas.alloc(size, size)?;
+    let region = self.alloc_atlas(gl, size, size)?;
     self.atlas.upload(gl, region, &rgba);
     self.icon_cache.insert(icon, region);
     Some(region)
@@ -1521,7 +2072,7 @@ impl Renderer {
             .insert(id, CachedImage { key, region: None });
           return None;
         }
-        match self.atlas.alloc(width, height) {
+        match self.alloc_atlas(gl, width, height) {
           Some(region) => {
             self.atlas.upload(gl, region, &rgba);
             self.stats.images_loaded += 1;
@@ -1559,6 +2110,7 @@ impl Renderer {
   // -------------------------------------------------------------------
 
   fn draw_overlays(&mut self, gl: &glow::Context, ui: &Ui, fonts: &mut FontStore) {
+    self.active_font = None;
     let theme = &ui.theme;
     let s = self.scale;
 
@@ -1581,7 +2133,7 @@ impl Renderer {
         theme.border.fade(alpha),
       );
       let px = FontStore::quantize_px(15.0 * s);
-      let (ascent, line_h) = fonts.line_metrics(None, px);
+      let (ascent, line_h) = fonts.line_metrics(self.active_font.as_deref(), px);
       let index = state.map(|st| st.index).unwrap_or(0);
       let hovered = state.and_then(|st| st.hovered_option);
       let options = match ui.node(overlay.node_id).map(|n| &n.kind) {
@@ -1641,7 +2193,7 @@ impl Renderer {
         theme.border,
       );
       let px = FontStore::quantize_px(14.0 * s);
-      let (ascent, line_h) = fonts.line_metrics(None, px);
+      let (ascent, line_h) = fonts.line_metrics(self.active_font.as_deref(), px);
       for (i, item) in menu.items.iter().enumerate() {
         let Some(item_rect) = menu.item_rects.get(i) else {
           continue;
@@ -1690,7 +2242,7 @@ impl Renderer {
         theme.border,
       );
       let px = FontStore::quantize_px(13.0 * s);
-      let (ascent, line_h) = fonts.line_metrics(None, px);
+      let (ascent, line_h) = fonts.line_metrics(self.active_font.as_deref(), px);
       let baseline = rect.y + (rect.height - line_h) * 0.5 + ascent;
       self.draw_text(
         gl,

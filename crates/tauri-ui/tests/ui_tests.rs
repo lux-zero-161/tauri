@@ -11,8 +11,8 @@ use std::{
 };
 
 use tauri_ui::{
-  AnimationSpec, ContainerStyle, ContextMenuItem, Icon, ImageSource, Key, Modifiers, PointerButton,
-  Ui, UiInput,
+  AnimationSpec, ContainerStyle, ContextMenuItem, Icon, ImageFit, ImageSource, Key, Modifiers,
+  PointerButton, Ui, UiInput,
 };
 
 fn left_click(ui: &mut Ui, x: f32, y: f32, now: Instant) {
@@ -22,6 +22,7 @@ fn left_click(ui: &mut Ui, x: f32, y: f32, now: Instant) {
       x,
       y,
       button: PointerButton::Left,
+      modifiers: Modifiers::default(),
       pressed: true,
     },
     now,
@@ -31,6 +32,7 @@ fn left_click(ui: &mut Ui, x: f32, y: f32, now: Instant) {
       x,
       y,
       button: PointerButton::Left,
+      modifiers: Modifiers::default(),
       pressed: false,
     },
     now,
@@ -127,6 +129,7 @@ fn button_click_invokes_callback() {
       x: cx2,
       y: cy2,
       button: PointerButton::Left,
+      modifiers: Modifiers::default(),
       pressed: true,
     },
     now,
@@ -136,6 +139,7 @@ fn button_click_invokes_callback() {
       x: 390.0,
       y: 290.0,
       button: PointerButton::Left,
+      modifiers: Modifiers::default(),
       pressed: false,
     },
     now,
@@ -325,6 +329,7 @@ fn context_menu_click_runs_action() {
       x: cx,
       y: cy,
       button: PointerButton::Right,
+      modifiers: Modifiers::default(),
       pressed: true,
     },
     now,
@@ -451,4 +456,423 @@ fn image_and_icon_widgets_layout() {
   ui.prepare(Instant::now());
   let image = ui.widget_rect("logo").unwrap();
   assert_eq!((image.width, image.height), (64.0, 48.0));
+}
+
+fn key_press(ui: &mut Ui, key: Key, modifiers: Modifiers, now: Instant) {
+  ui.handle_input(
+    UiInput::Key {
+      key,
+      pressed: true,
+      modifiers,
+    },
+    now,
+  );
+}
+
+fn shift() -> Modifiers {
+  Modifiers {
+    shift: true,
+    ..Default::default()
+  }
+}
+
+fn ctrl() -> Modifiers {
+  Modifiers {
+    ctrl: true,
+    ..Default::default()
+  }
+}
+
+#[test]
+fn text_input_select_all_then_type_replaces_selection() {
+  let mut ui = Ui::new();
+  ui.set_viewport(500, 300, 1.0);
+  let latest = Arc::new(Mutex::new(String::new()));
+  let l = latest.clone();
+  ui.apply(|ui| {
+    ui.text_input("name", "", "Name", move |value| {
+      *l.lock().unwrap() = value;
+    });
+  });
+  ui.prepare(Instant::now());
+  let rect = ui.widget_rect("name").unwrap();
+  let (cx, cy) = rect.center();
+  let now = Instant::now();
+  left_click(&mut ui, cx, cy, now);
+  ui.handle_input(
+    UiInput::Text {
+      text: "hello".into(),
+    },
+    now,
+  );
+  run_actions(&mut ui);
+  assert_eq!(*latest.lock().unwrap(), "hello");
+
+  key_press(&mut ui, Key::SelectAll, ctrl(), now);
+  ui.handle_input(UiInput::Text { text: "bye".into() }, now);
+  run_actions(&mut ui);
+  assert_eq!(*latest.lock().unwrap(), "bye");
+}
+
+#[test]
+fn text_input_shift_selection_and_backspace() {
+  let mut ui = Ui::new();
+  ui.set_viewport(500, 300, 1.0);
+  let latest = Arc::new(Mutex::new(String::new()));
+  let l = latest.clone();
+  ui.apply(|ui| {
+    ui.text_input("name", "hello", "Name", move |value| {
+      *l.lock().unwrap() = value;
+    });
+  });
+  ui.prepare(Instant::now());
+  let rect = ui.widget_rect("name").unwrap();
+  let (cx, cy) = rect.center();
+  let now = Instant::now();
+  left_click(&mut ui, cx, cy, now);
+  key_press(&mut ui, Key::Left, shift(), now);
+  key_press(&mut ui, Key::Left, shift(), now);
+  key_press(&mut ui, Key::Backspace, Modifiers::default(), now);
+  run_actions(&mut ui);
+  assert_eq!(*latest.lock().unwrap(), "hel");
+}
+
+#[test]
+fn text_input_undo_and_redo() {
+  let mut ui = Ui::new();
+  ui.set_viewport(500, 300, 1.0);
+  let latest = Arc::new(Mutex::new(String::new()));
+  let l = latest.clone();
+  ui.apply(|ui| {
+    ui.text_input("name", "", "Name", move |value| {
+      *l.lock().unwrap() = value;
+    });
+  });
+  ui.prepare(Instant::now());
+  let rect = ui.widget_rect("name").unwrap();
+  let (cx, cy) = rect.center();
+  let now = Instant::now();
+  left_click(&mut ui, cx, cy, now);
+  ui.handle_input(UiInput::Text { text: "abc".into() }, now);
+  run_actions(&mut ui);
+  assert_eq!(*latest.lock().unwrap(), "abc");
+  key_press(&mut ui, Key::Undo, ctrl(), now);
+  run_actions(&mut ui);
+  assert_eq!(*latest.lock().unwrap(), "");
+  key_press(&mut ui, Key::Redo, ctrl(), now);
+  run_actions(&mut ui);
+  assert_eq!(*latest.lock().unwrap(), "abc");
+}
+
+#[test]
+fn text_area_supports_multiline_editing() {
+  let mut ui = Ui::new();
+  ui.set_viewport(500, 300, 1.0);
+  let latest = Arc::new(Mutex::new(String::new()));
+  let l = latest.clone();
+  ui.apply(|ui| {
+    ui.text_area("bio", "line1", "Bio", 4, move |value| {
+      *l.lock().unwrap() = value;
+    });
+  });
+  ui.prepare(Instant::now());
+  let rect = ui.widget_rect("bio").unwrap();
+  assert!(rect.height > 60.0, "text area should span multiple rows");
+  let (cx, cy) = rect.center();
+  let now = Instant::now();
+  left_click(&mut ui, cx, cy, now);
+  key_press(&mut ui, Key::End, Modifiers::default(), now);
+  key_press(&mut ui, Key::Enter, Modifiers::default(), now);
+  ui.handle_input(UiInput::Text { text: "two".into() }, now);
+  run_actions(&mut ui);
+  assert_eq!(*latest.lock().unwrap(), "line1\ntwo");
+  key_press(&mut ui, Key::Backspace, Modifiers::default(), now);
+  run_actions(&mut ui);
+  assert_eq!(*latest.lock().unwrap(), "line1\ntw");
+}
+
+#[test]
+fn password_input_tracks_plain_text() {
+  let mut ui = Ui::new();
+  ui.set_viewport(500, 300, 1.0);
+  let latest = Arc::new(Mutex::new(String::new()));
+  let l = latest.clone();
+  ui.apply(|ui| {
+    ui.password_input("pw", "", "Password", move |value| {
+      *l.lock().unwrap() = value;
+    });
+  });
+  ui.prepare(Instant::now());
+  let rect = ui.widget_rect("pw").unwrap();
+  let (cx, cy) = rect.center();
+  let now = Instant::now();
+  left_click(&mut ui, cx, cy, now);
+  ui.handle_input(
+    UiInput::Text {
+      text: "secret".into(),
+    },
+    now,
+  );
+  run_actions(&mut ui);
+  assert_eq!(*latest.lock().unwrap(), "secret");
+}
+
+#[test]
+fn switch_toggles_callback_and_state() {
+  let mut ui = Ui::new();
+  ui.set_viewport(400, 300, 1.0);
+  let values = Arc::new(Mutex::new(Vec::new()));
+  let v = values.clone();
+  ui.apply(|ui| {
+    ui.switch("notify", "Notifications", false, move |checked| {
+      v.lock().unwrap().push(checked);
+    });
+  });
+  ui.prepare(Instant::now());
+  let rect = ui.widget_rect("notify").unwrap();
+  let (cx, cy) = rect.center();
+  left_click(&mut ui, cx, cy, Instant::now());
+  run_actions(&mut ui);
+  assert_eq!(*values.lock().unwrap(), vec![true]);
+  let (cx, cy) = ui.widget_rect("notify").unwrap().center();
+  left_click(&mut ui, cx, cy, Instant::now());
+  run_actions(&mut ui);
+  assert_eq!(*values.lock().unwrap(), vec![true, false]);
+}
+
+#[test]
+fn slider_click_and_drag_update_value() {
+  let mut ui = Ui::new();
+  ui.set_viewport(500, 300, 1.0);
+  let values = Arc::new(Mutex::new(Vec::new()));
+  let v = values.clone();
+  ui.apply(|ui| {
+    ui.slider("vol", 0.0, 0.0, 100.0, 10.0, move |value| {
+      v.lock().unwrap().push(value);
+    });
+  });
+  ui.prepare(Instant::now());
+  let rect = ui.widget_rect("vol").unwrap();
+  let (cx, cy) = rect.center();
+  let now = Instant::now();
+  ui.handle_input(UiInput::PointerMoved { x: cx, y: cy }, now);
+  ui.handle_input(
+    UiInput::PointerButton {
+      x: cx,
+      y: cy,
+      button: PointerButton::Left,
+      pressed: true,
+      modifiers: Modifiers::default(),
+    },
+    now,
+  );
+  run_actions(&mut ui);
+  assert_eq!(*values.lock().unwrap(), vec![50.0]);
+
+  // Drag to the far right edge of the track.
+  let right = rect.x + rect.width - 8.0;
+  ui.handle_input(UiInput::PointerMoved { x: right, y: cy }, now);
+  ui.handle_input(
+    UiInput::PointerButton {
+      x: right,
+      y: cy,
+      button: PointerButton::Left,
+      pressed: false,
+      modifiers: Modifiers::default(),
+    },
+    now,
+  );
+  run_actions(&mut ui);
+  assert_eq!(values.lock().unwrap().last().copied(), Some(100.0));
+}
+
+#[test]
+fn tabs_click_selects_index() {
+  let mut ui = Ui::new();
+  ui.set_viewport(500, 300, 1.0);
+  let selected = Arc::new(Mutex::new(usize::MAX));
+  let s = selected.clone();
+  ui.apply(|ui| {
+    ui.tabs("tabs", &["One", "Two", "Three"], 0, move |index| {
+      *s.lock().unwrap() = index;
+    });
+  });
+  ui.prepare(Instant::now());
+  let rects = ui.tab_rects("tabs");
+  assert_eq!(rects.len(), 3);
+  let (x, y) = rects[1].center();
+  left_click(&mut ui, x, y, Instant::now());
+  run_actions(&mut ui);
+  assert_eq!(*selected.lock().unwrap(), 1);
+}
+
+#[test]
+fn collapsible_toggles_content_layout() {
+  let mut ui = Ui::new();
+  ui.set_viewport(500, 400, 1.0);
+  let states = Arc::new(Mutex::new(Vec::new()));
+  let s = states.clone();
+  ui.apply(|ui| {
+    ui.collapsible(
+      "section",
+      "Advanced",
+      false,
+      move |open| s.lock().unwrap().push(open),
+      |ui| {
+        ui.text_input("inner", "", "Inner", |_| {});
+      },
+    );
+  });
+  ui.prepare(Instant::now());
+  let closed_inner = ui.widget_rect("inner").unwrap();
+  assert_eq!(closed_inner.height, 0.0);
+
+  let header = ui.widget_rect("section").unwrap();
+  let now = Instant::now();
+  left_click(&mut ui, header.x + 20.0, header.y + 18.0, now);
+  run_actions(&mut ui);
+  assert_eq!(*states.lock().unwrap(), vec![true]);
+  ui.prepare(now + Duration::from_millis(16));
+  let open_inner = ui.widget_rect("inner").unwrap();
+  assert!(open_inner.height > 0.0);
+  assert!(open_inner.y >= header.y + 36.0);
+
+  let header = ui.widget_rect("section").unwrap();
+  left_click(
+    &mut ui,
+    header.x + 20.0,
+    header.y + 18.0,
+    now + Duration::from_millis(32),
+  );
+  run_actions(&mut ui);
+  assert_eq!(*states.lock().unwrap(), vec![true, false]);
+  ui.prepare(now + Duration::from_millis(48));
+  assert_eq!(ui.widget_rect("inner").unwrap().height, 0.0);
+}
+
+#[test]
+fn modal_blocks_background_and_calls_on_close() {
+  let mut ui = Ui::new();
+  ui.set_viewport(600, 400, 1.0);
+  let bg_count = Arc::new(AtomicUsize::new(0));
+  let close_count = Arc::new(AtomicUsize::new(0));
+  let bg = bg_count.clone();
+  let close = close_count.clone();
+  ui.apply(|ui| {
+    ui.button("Background", move || {
+      bg.fetch_add(1, Ordering::SeqCst);
+    });
+    ui.modal(
+      "dialog",
+      "Confirm",
+      true,
+      move || {
+        close.fetch_add(1, Ordering::SeqCst);
+      },
+      |ui| {
+        ui.text("Modal body");
+        ui.button("Ok", || {});
+      },
+    );
+  });
+  ui.prepare(Instant::now());
+  let (bx, by) = ui.rect_of_label("Background").unwrap().center();
+  left_click(&mut ui, bx, by, Instant::now());
+  run_actions(&mut ui);
+  assert_eq!(bg_count.load(Ordering::SeqCst), 0);
+  assert_eq!(close_count.load(Ordering::SeqCst), 1);
+
+  // Once the modal is closed by the caller the background is interactive again.
+  let bg = bg_count.clone();
+  ui.apply(|ui| {
+    ui.button("Background", move || {
+      bg.fetch_add(1, Ordering::SeqCst);
+    });
+  });
+  ui.prepare(Instant::now());
+  let (bx, by) = ui.rect_of_label("Background").unwrap().center();
+  left_click(&mut ui, bx, by, Instant::now());
+  run_actions(&mut ui);
+  assert_eq!(bg_count.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn spinner_requests_continuous_frames() {
+  let mut ui = Ui::new();
+  ui.set_viewport(300, 200, 1.0);
+  ui.apply(|ui| {
+    ui.spinner(24.0);
+  });
+  let result = ui.prepare(Instant::now());
+  assert!(result.animating);
+  assert!(result.next_deadline.is_some());
+}
+
+#[test]
+fn layout_percent_min_max_and_absolute() {
+  let mut ui = Ui::new();
+  ui.set_viewport(400, 300, 1.0);
+  ui.apply(|ui| {
+    ui.column_with(ContainerStyle::new().padding(0.0).gap(0.0), |ui| {
+      ui.button("Half", || {}).width_percent(50.0);
+      ui.button("Capped", || {}).width(300.0).max_width(120.0);
+      ui.button("Abs", || {}).absolute(30.0, 40.0);
+      ui.button("Flow", || {});
+    });
+  });
+  ui.prepare(Instant::now());
+  let half = ui.rect_of_label("Half").unwrap();
+  assert_eq!(half.width, 200.0);
+  let capped = ui.rect_of_label("Capped").unwrap();
+  assert_eq!(capped.width, 120.0);
+  let abs = ui.rect_of_label("Abs").unwrap();
+  assert_eq!((abs.x, abs.y), (30.0, 40.0));
+  let flow = ui.rect_of_label("Flow").unwrap();
+  assert_eq!(flow.y, capped.y + capped.height);
+  assert_eq!(flow.x, 0.0);
+}
+
+#[test]
+fn image_fit_option_is_configurable() {
+  let mut ui = Ui::new();
+  ui.set_viewport(400, 300, 1.0);
+  ui.apply(|ui| {
+    ui.image(
+      "pic",
+      ImageSource::from_rgba(2, 2, vec![255; 16]),
+      80.0,
+      40.0,
+    )
+    .image_fit(ImageFit::Contain);
+  });
+  ui.prepare(Instant::now());
+  let rect = ui.widget_rect("pic").unwrap();
+  assert_eq!((rect.width, rect.height), (80.0, 40.0));
+}
+
+#[test]
+fn custom_font_can_be_used_via_with_font() {
+  let candidates = [
+    "C:/Windows/Fonts/segoeui.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+  ];
+  let Some(bytes) = candidates.iter().find_map(|p| std::fs::read(p).ok()) else {
+    return;
+  };
+  let mut ui = Ui::new();
+  if !ui.load_font("custom", bytes) {
+    return;
+  }
+  ui.set_viewport(400, 300, 1.0);
+  ui.apply(|ui| {
+    ui.with_font("custom", |ui| {
+      ui.text("Custom font label");
+      ui.button("Custom button", || {});
+    });
+  });
+  ui.prepare(Instant::now());
+  let rect = ui.rect_of_label("Custom font label").unwrap();
+  assert!(rect.width > 0.0 && rect.height > 0.0);
+  assert!(ui.font_names().iter().any(|n| n == "custom"));
 }

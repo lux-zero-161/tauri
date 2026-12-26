@@ -39,8 +39,9 @@ impl Ui {
     self.do_layout(w, h.max(0.0));
   }
 
-  fn do_layout(&mut self, viewport_w: f32, _viewport_h: f32) {
+  fn do_layout(&mut self, viewport_w: f32, viewport_h: f32) {
     let mut nodes = std::mem::take(&mut self.root);
+    let mut modal = self.modal.take();
     let states = &self.states;
     let fonts = self.fonts.clone();
     let mut fonts = fonts.lock().unwrap();
@@ -54,8 +55,24 @@ impl Ui {
       translate_node(node, 0.0, y);
       y += h;
     }
+    if let Some(modal_state) = modal.as_mut() {
+      let panel_w = (viewport_w - 48.0).clamp(260.0, 480.0);
+      let (_, h) = layout_node(
+        &mut modal_state.panel,
+        Some(panel_w),
+        None,
+        &mut ctx,
+        states,
+      );
+      let pw = modal_state.panel.layout.rect.width;
+      let x = ((viewport_w - pw) * 0.5).max(8.0);
+      let y = ((viewport_h - h) * 0.5).max(24.0);
+      translate_node(&mut modal_state.panel, x, y);
+      modal_state.rect = modal_state.panel.layout.rect;
+    }
     drop(fonts);
     self.root = nodes;
+    self.modal = modal;
   }
 }
 
@@ -81,37 +98,59 @@ fn natural_width(node: &Node, ctx: &mut LayoutCtx) -> f32 {
       let px = text_px(*size, ctx);
       let width = text
         .split('\n')
-        .map(|line| ctx.fonts.line_width(None, line, px))
+        .map(|line| ctx.fonts.line_width(node.font.as_deref(), line, px))
         .fold(0.0f32, f32::max);
       width / ctx.scale + pad.horizontal()
     }
     WidgetKind::Button { label, .. } => {
       let px = text_px(15.0, ctx);
-      let text_w = ctx.fonts.line_width(None, label, px) / ctx.scale;
+      let text_w = ctx.fonts.line_width(node.font.as_deref(), label, px) / ctx.scale;
       (text_w + pad.horizontal()).max(64.0)
     }
     WidgetKind::TextInput { .. } => 220.0,
+    WidgetKind::TextArea { .. } => 320.0,
     WidgetKind::Checkbox { label, .. } | WidgetKind::Radio { label, .. } => {
       let px = text_px(15.0, ctx);
-      let text_w = ctx.fonts.line_width(None, label, px) / ctx.scale;
+      let text_w = ctx.fonts.line_width(node.font.as_deref(), label, px) / ctx.scale;
       20.0 + 9.0 + text_w + pad.horizontal()
     }
     WidgetKind::Dropdown { options, .. } => {
       let px = text_px(15.0, ctx);
       let max_opt = options
         .iter()
-        .map(|o| ctx.fonts.line_width(None, o, px) / ctx.scale)
+        .map(|o| ctx.fonts.line_width(node.font.as_deref(), o, px) / ctx.scale)
         .fold(0.0f32, f32::max);
       (max_opt + pad.horizontal() + 30.0).max(160.0)
     }
     WidgetKind::Image { width, .. } => *width,
-    WidgetKind::Icon { size, .. } => *size,
+    WidgetKind::Icon { size, .. } | WidgetKind::Spinner { size } => *size,
+    WidgetKind::Switch { label, .. } => {
+      let px = text_px(15.0, ctx);
+      let text_w = ctx.fonts.line_width(node.font.as_deref(), label, px) / ctx.scale;
+      47.0 + text_w + pad.horizontal()
+    }
+    WidgetKind::Slider { .. } => 220.0,
+    WidgetKind::Progress { .. } => 200.0,
+    WidgetKind::Tabs { tabs, .. } => {
+      let px = text_px(15.0, ctx);
+      let total: f32 = tabs
+        .iter()
+        .map(|t| ctx.fonts.line_width(node.font.as_deref(), t, px) / ctx.scale + 24.0 + 4.0)
+        .sum();
+      total + pad.horizontal()
+    }
+    WidgetKind::Collapsible { title, .. } => {
+      let px = text_px(15.0, ctx);
+      let title_w = ctx.fonts.line_width(node.font.as_deref(), title, px) / ctx.scale;
+      title_w + 44.0 + pad.horizontal()
+    }
     WidgetKind::Spacer { width, .. } => *width,
     WidgetKind::Separator => 1.0,
     WidgetKind::Column | WidgetKind::Panel | WidgetKind::Scroll { .. } => {
       let inner = node
         .children
         .iter()
+        .filter(|c| c.style.absolute.is_none())
         .map(|c| natural_width(c, ctx))
         .fold(0.0f32, f32::max);
       let extra = if matches!(node.kind, WidgetKind::Scroll { .. }) {
@@ -126,6 +165,7 @@ fn natural_width(node: &Node, ctx: &mut LayoutCtx) -> f32 {
       let max_child = node
         .children
         .iter()
+        .filter(|c| c.style.absolute.is_none())
         .map(|c| natural_width(c, ctx))
         .fold(0.0f32, f32::max);
       max_child * cols as f32 + node.style.gap * (cols - 1) as f32 + pad.horizontal()
@@ -142,12 +182,27 @@ pub(crate) fn layout_node(
 ) -> (f32, f32) {
   let style = node.style.clone();
   let pad = style.padding;
-  let w = style
-    .width
-    .or(assigned_w)
-    .unwrap_or_else(|| natural_width(node, ctx))
-    .max(0.0);
+  let mut w = if let Some(percent) = style.width_percent {
+    let base = assigned_w.unwrap_or_else(|| natural_width(node, ctx));
+    base * (percent.clamp(0.0, 100.0) / 100.0)
+  } else {
+    style
+      .width
+      .or(assigned_w)
+      .unwrap_or_else(|| natural_width(node, ctx))
+  };
+  if let Some(min) = style.min_width {
+    w = w.max(min);
+  }
+  if let Some(max) = style.max_width {
+    w = w.min(max);
+  }
+  let w = w.max(0.0);
   let inner_w = (w - pad.horizontal()).max(0.0);
+
+  if matches!(node.kind, WidgetKind::Collapsible { .. }) {
+    return layout_collapsible(node, w, assigned_h, ctx, states);
+  }
 
   let (h, lines) = match &node.kind {
     WidgetKind::Column
@@ -157,11 +212,12 @@ pub(crate) fn layout_node(
       let (h, lines) = layout_container(node, w, assigned_h, ctx, states);
       (h, lines)
     }
+    WidgetKind::Collapsible { .. } => (0.0, Vec::new()),
     WidgetKind::Label {
       text, size, wrap, ..
     } => {
       let px = text_px(*size, ctx);
-      let (_, line_h) = ctx.fonts.line_metrics(None, px);
+      let (_, line_h) = ctx.fonts.line_metrics(node.font.as_deref(), px);
       let line_h = line_h / ctx.scale;
       let lines = if *wrap
         && (assigned_w.is_some()
@@ -169,7 +225,9 @@ pub(crate) fn layout_node(
           || style.height.is_none() && assigned_w.is_some())
       {
         if inner_w > 0.5 {
-          ctx.fonts.wrap_lines(None, text, px, inner_w * ctx.scale)
+          ctx
+            .fonts
+            .wrap_lines(node.font.as_deref(), text, px, inner_w * ctx.scale)
         } else {
           vec![text.clone()]
         }
@@ -183,7 +241,7 @@ pub(crate) fn layout_node(
     }
     WidgetKind::Button { label, .. } => {
       let px = text_px(15.0, ctx);
-      let (_, line_h) = ctx.fonts.line_metrics(None, px);
+      let (_, line_h) = ctx.fonts.line_metrics(node.font.as_deref(), px);
       let natural_h = (line_h / ctx.scale + pad.vertical()).max(34.0);
       let h = style.height.or(assigned_h).unwrap_or(natural_h);
       node.layout.text_width = inner_w;
@@ -194,10 +252,18 @@ pub(crate) fn layout_node(
       node.layout.text_width = inner_w;
       (h, Vec::new())
     }
+    WidgetKind::TextArea { rows, .. } => {
+      let px = text_px(15.0, ctx);
+      let (_, line_h) = ctx.fonts.line_metrics(node.font.as_deref(), px);
+      let natural_h = line_h / ctx.scale * (*rows).max(1) as f32 + pad.vertical();
+      let h = style.height.or(assigned_h).unwrap_or(natural_h);
+      node.layout.text_width = inner_w;
+      (h, Vec::new())
+    }
     WidgetKind::Checkbox { label, .. } | WidgetKind::Radio { label, .. } => {
       let h = style.height.or(assigned_h).unwrap_or(24.0);
       let px = text_px(15.0, ctx);
-      let (_, line_h) = ctx.fonts.line_metrics(None, px);
+      let (_, line_h) = ctx.fonts.line_metrics(node.font.as_deref(), px);
       let _ = line_h;
       node.layout.text_width = (inner_w - 29.0).max(0.0);
       (h, vec![label.clone()])
@@ -215,6 +281,29 @@ pub(crate) fn layout_node(
       let h = style.height.or(assigned_h).unwrap_or(*size);
       (h, Vec::new())
     }
+    WidgetKind::Switch { .. } => {
+      let h = style.height.or(assigned_h).unwrap_or(24.0);
+      node.layout.text_width = (inner_w - 47.0).max(0.0);
+      (h, Vec::new())
+    }
+    WidgetKind::Slider { .. } => {
+      let h = style.height.or(assigned_h).unwrap_or(28.0);
+      node.layout.text_width = inner_w;
+      (h, Vec::new())
+    }
+    WidgetKind::Progress { .. } => {
+      let h = style.height.or(assigned_h).unwrap_or(10.0);
+      (h, Vec::new())
+    }
+    WidgetKind::Tabs { .. } => {
+      let h = style.height.or(assigned_h).unwrap_or(36.0);
+      node.layout.text_width = inner_w;
+      (h, Vec::new())
+    }
+    WidgetKind::Spinner { size } => {
+      let h = style.height.or(assigned_h).unwrap_or(*size);
+      (h, Vec::new())
+    }
     WidgetKind::Spacer { height, .. } => {
       let h = style.height.or(assigned_h).unwrap_or(*height);
       (h, Vec::new())
@@ -225,6 +314,13 @@ pub(crate) fn layout_node(
     }
   };
 
+  let mut h = h;
+  if let Some(min) = style.min_height {
+    h = h.max(min);
+  }
+  if let Some(max) = style.max_height {
+    h = h.min(max);
+  }
   node.layout.rect = Rect::new(0.0, 0.0, w, h);
   node.layout.lines = lines;
   (w, h)
@@ -268,9 +364,7 @@ fn layout_container(
           WidgetKind::Grid { columns } => (*columns).max(1),
           _ => 1,
         };
-        layout_grid(
-          node, &style, inner_w, avail_w, columns, gap, assigned_h, ctx, states,
-        )
+        layout_grid(node, &style, avail_w, columns, gap, assigned_h, ctx, states)
       } else {
         layout_column(
           node,
@@ -302,6 +396,13 @@ fn layout_container(
     style.height.or(assigned_h).unwrap_or(target_h)
   };
 
+  let mut target_h = target_h;
+  if let Some(min) = style.min_height {
+    target_h = target_h.max(min);
+  }
+  if let Some(max) = style.max_height {
+    target_h = target_h.min(max);
+  }
   node.layout.rect = Rect::new(0.0, 0.0, w, target_h);
   node.layout.content_width = inner_w;
   node.layout.content_height = content_h;
@@ -323,17 +424,28 @@ fn layout_column(
   states: &HashMap<WidgetId, NodeState>,
 ) -> (f32, f32) {
   let pad = style.padding;
-  let n = node.children.len();
+  let total_children = node.children.len();
+  let flow: Vec<usize> = (0..total_children)
+    .filter(|i| node.children[*i].style.absolute.is_none())
+    .collect();
+  let n = flow.len();
 
-  // First pass: natural sizes.
+  // First pass: natural sizes of in-flow children.
   let mut heights = Vec::with_capacity(n);
-  for child in node.children.iter_mut() {
-    let align = child.style.align_self.unwrap_or(style.align_items);
-    let cw = match align {
-      AlignItems::Stretch => Some(avail_w),
-      _ => None,
+  for &i in &flow {
+    let align = node.children[i]
+      .style
+      .align_self
+      .unwrap_or(style.align_items);
+    let cw = if node.children[i].style.width_percent.is_some() {
+      Some(avail_w)
+    } else {
+      match align {
+        AlignItems::Stretch => Some(avail_w),
+        _ => None,
+      }
     };
-    let (_, h) = layout_node(child, cw, None, ctx, states);
+    let (_, h) = layout_node(&mut node.children[i], cw, None, ctx, states);
     heights.push(h);
   }
 
@@ -347,38 +459,36 @@ fn layout_column(
       .or(max_height.map(|m| natural_h.min(m + pad.vertical())))
       .unwrap_or(natural_h)
   } else {
-    explicit_total
-      .unwrap_or(natural_h)
-      .max(if explicit_total.is_some() {
-        0.0
-      } else {
-        natural_h
-      })
+    explicit_total.unwrap_or(natural_h)
   };
   let inner_h = (target_h - pad.vertical()).max(0.0);
 
   // Grow distribution along the column axis when there is extra space.
   let mut final_heights = heights.clone();
-  let has_grow = node.children.iter().any(|c| c.style.grow > 0.0);
+  let has_grow = flow.iter().any(|i| node.children[*i].style.grow > 0.0);
   let extra = inner_h - natural_content_h;
   let mut consumed_grow = false;
   if explicit_total.is_some() && extra > 0.5 && has_grow {
-    let total_grow: f32 = node.children.iter().map(|c| c.style.grow).sum();
+    let total_grow: f32 = flow.iter().map(|i| node.children[*i].style.grow).sum();
     if total_grow > 0.0 {
-      for i in 0..n {
+      for (pos, &i) in flow.iter().enumerate() {
         let grow = node.children[i].style.grow;
         if grow > 0.0 {
-          let allocated = final_heights[i] + extra * grow / total_grow;
+          let allocated = final_heights[pos] + extra * grow / total_grow;
           let align = node.children[i]
             .style
             .align_self
             .unwrap_or(style.align_items);
-          let cw = match align {
-            AlignItems::Stretch => Some(avail_w),
-            _ => None,
+          let cw = if node.children[i].style.width_percent.is_some() {
+            Some(avail_w)
+          } else {
+            match align {
+              AlignItems::Stretch => Some(avail_w),
+              _ => None,
+            }
           };
           let (_, h) = layout_node(&mut node.children[i], cw, Some(allocated), ctx, states);
-          final_heights[i] = h;
+          final_heights[pos] = h;
         }
       }
       consumed_grow = true;
@@ -404,7 +514,7 @@ fn layout_column(
     }
   };
 
-  for i in 0..n {
+  for (pos, &i) in flow.iter().enumerate() {
     let align = node.children[i]
       .style
       .align_self
@@ -417,7 +527,24 @@ fn layout_column(
         AlignItems::End => avail_w - child_w,
       };
     translate_node(&mut node.children[i], x, y - scroll_offset);
-    y += final_heights[i] + gap + extra_gap;
+    y += final_heights[pos] + gap + extra_gap;
+  }
+
+  // Absolutely positioned children do not affect the flow.
+  for i in 0..total_children {
+    if let Some((ax, ay)) = node.children[i].style.absolute {
+      let cw = if node.children[i].style.width_percent.is_some() {
+        Some(avail_w)
+      } else {
+        None
+      };
+      layout_node(&mut node.children[i], cw, None, ctx, states);
+      translate_node(
+        &mut node.children[i],
+        pad.left + ax,
+        pad.top + ay - scroll_offset,
+      );
+    }
   }
 
   let content_h = natural_content_h + pad.vertical();
@@ -435,38 +562,61 @@ fn layout_row(
   states: &HashMap<WidgetId, NodeState>,
 ) -> (f32, f32) {
   let pad = style.padding;
-  let n = node.children.len();
+  let total_children = node.children.len();
+  let flow: Vec<usize> = (0..total_children)
+    .filter(|i| node.children[*i].style.absolute.is_none())
+    .collect();
+  let n = flow.len();
 
-  // Natural widths and heights.
+  // Natural widths and heights of in-flow children.
   let mut nat_w = Vec::with_capacity(n);
   let mut nat_h = Vec::with_capacity(n);
-  for child in node.children.iter_mut() {
-    let (w, h) = layout_node(child, None, None, ctx, states);
+  for &i in &flow {
+    let cw = if node.children[i].style.width_percent.is_some() {
+      Some(avail_w)
+    } else {
+      None
+    };
+    let (w, h) = layout_node(&mut node.children[i], cw, None, ctx, states);
     nat_w.push(w);
     nat_h.push(h);
   }
 
+  let layout_absolute =
+    |node: &mut Node, ctx: &mut LayoutCtx, states: &HashMap<WidgetId, NodeState>| {
+      for i in 0..node.children.len() {
+        if let Some((ax, ay)) = node.children[i].style.absolute {
+          let cw = if node.children[i].style.width_percent.is_some() {
+            Some(avail_w)
+          } else {
+            None
+          };
+          layout_node(&mut node.children[i], cw, None, ctx, states);
+          translate_node(&mut node.children[i], pad.left + ax, pad.top + ay);
+        }
+      }
+    };
+
   if style.wrap {
-    // Pack children into lines by natural width.
     let mut lines: Vec<Vec<usize>> = Vec::new();
     let mut current: Vec<usize> = Vec::new();
     let mut current_w = 0.0f32;
-    for i in 0..n {
+    for (pos, _) in flow.iter().enumerate() {
       let needed = if current.is_empty() {
-        nat_w[i]
+        nat_w[pos]
       } else {
-        current_w + gap + nat_w[i]
+        current_w + gap + nat_w[pos]
       };
       if !current.is_empty() && needed > avail_w {
         lines.push(std::mem::take(&mut current));
         current_w = 0.0;
       }
       current_w = if current.is_empty() {
-        nat_w[i]
+        nat_w[pos]
       } else {
-        current_w + gap + nat_w[i]
+        current_w + gap + nat_w[pos]
       };
-      current.push(i);
+      current.push(pos);
     }
     if !current.is_empty() {
       lines.push(current);
@@ -474,7 +624,7 @@ fn layout_row(
 
     let mut line_heights = Vec::with_capacity(lines.len());
     for line in &lines {
-      line_heights.push(line.iter().map(|i| nat_h[*i]).fold(0.0f32, f32::max));
+      line_heights.push(line.iter().map(|p| nat_h[*p]).fold(0.0f32, f32::max));
     }
     let gaps = gap * (lines.len().saturating_sub(1)) as f32;
     let natural_content_h = line_heights.iter().sum::<f32>() + gaps;
@@ -485,7 +635,7 @@ fn layout_row(
     for (line_idx, line) in lines.iter().enumerate() {
       let line_h = line_heights[line_idx];
       let used_w: f32 =
-        line.iter().map(|i| nat_w[*i]).sum::<f32>() + gap * (line.len().saturating_sub(1)) as f32;
+        line.iter().map(|p| nat_w[*p]).sum::<f32>() + gap * (line.len().saturating_sub(1)) as f32;
       let free = (avail_w - used_w).max(0.0);
       let (mut x, extra_gap) = match style.justify_content {
         JustifyContent::Start => (pad.left, 0.0),
@@ -499,52 +649,57 @@ fn layout_row(
           }
         }
       };
-      for &i in line {
+      for &pos in line {
+        let i = flow[pos];
         let align = node.children[i]
           .style
           .align_self
           .unwrap_or(style.align_items);
         let y_off = match align {
           AlignItems::Start | AlignItems::Stretch => 0.0,
-          AlignItems::Center => (line_h - nat_h[i]) / 2.0,
-          AlignItems::End => line_h - nat_h[i],
+          AlignItems::Center => (line_h - nat_h[pos]) / 2.0,
+          AlignItems::End => line_h - nat_h[pos],
         };
         translate_node(&mut node.children[i], x, y + y_off);
-        x += nat_w[i] + gap + extra_gap;
+        x += nat_w[pos] + gap + extra_gap;
       }
       y += line_h + gap;
     }
+    layout_absolute(node, ctx, states);
     return (natural_content_h + pad.vertical(), target_h);
   }
 
-  let max_nat_h = nat_h.iter().copied().fold(0.0f32, f32::max);
-  let natural_h = max_nat_h + pad.vertical();
-  let has_explicit_h = style.height.is_some() || assigned_h.is_some();
-  let target_h = style.height.or(assigned_h).unwrap_or(natural_h);
-  let inner_h = (target_h - pad.vertical()).max(0.0);
-
   let mut final_w = nat_w.clone();
   let mut final_h = nat_h.clone();
-  let has_grow = node.children.iter().any(|c| c.style.grow > 0.0);
+  let has_grow = flow.iter().any(|i| node.children[*i].style.grow > 0.0);
+  let has_explicit_h = style.height.is_some() || assigned_h.is_some();
+  let max_nat_h = nat_h.iter().copied().fold(0.0f32, f32::max);
+  let natural_h = max_nat_h + pad.vertical();
+  let target_h = style.height.or(assigned_h).unwrap_or(natural_h);
+  let inner_h = (target_h - pad.vertical()).max(0.0);
   let mut consumed_grow = false;
   if has_grow {
-    let total_grow: f32 = node.children.iter().map(|c| c.style.grow).sum();
+    let total_grow: f32 = flow.iter().map(|i| node.children[*i].style.grow).sum();
     if total_grow > 0.0 {
       let gaps = gap * (n.saturating_sub(1)) as f32;
-      let fixed: f32 = (0..n)
-        .filter(|i| node.children[*i].style.grow <= 0.0)
-        .map(|i| nat_w[i])
+      let fixed: f32 = flow
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| node.children[**i].style.grow <= 0.0)
+        .map(|(pos, _)| nat_w[pos])
         .sum();
-      let grow_natural: f32 = (0..n)
-        .filter(|i| node.children[*i].style.grow > 0.0)
-        .map(|i| nat_w[i])
+      let grow_natural: f32 = flow
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| node.children[**i].style.grow > 0.0)
+        .map(|(pos, _)| nat_w[pos])
         .sum();
       let remaining = (avail_w - fixed - gaps).max(0.0);
-      for i in 0..n {
+      for (pos, &i) in flow.iter().enumerate() {
         let grow = node.children[i].style.grow;
         if grow > 0.0 {
           let allocated = if remaining >= grow_natural {
-            nat_w[i] + (remaining - grow_natural) * grow / total_grow
+            nat_w[pos] + (remaining - grow_natural) * grow / total_grow
           } else {
             remaining * grow / total_grow
           };
@@ -558,24 +713,26 @@ fn layout_row(
             None
           };
           let (w, h) = layout_node(&mut node.children[i], Some(allocated), ah, ctx, states);
-          final_w[i] = w;
-          final_h[i] = h;
+          final_w[pos] = w;
+          final_h[pos] = h;
         }
       }
       consumed_grow = true;
     }
   }
 
-  // Stretch children vertically when the row has a definite height.
   if has_explicit_h {
-    for i in 0..n {
+    for (pos, &i) in flow.iter().enumerate() {
       let align = node.children[i]
         .style
         .align_self
         .unwrap_or(style.align_items);
       if align == AlignItems::Stretch && node.children[i].style.height.is_none() {
-        let assigned_w = if consumed_grow && node.children[i].style.grow > 0.0 {
-          Some(final_w[i])
+        let assigned_w = if consumed_grow
+          && node.children[i].style.grow > 0.0
+          && node.children[i].style.width_percent.is_none()
+        {
+          Some(final_w[pos])
         } else {
           None
         };
@@ -586,8 +743,8 @@ fn layout_row(
           ctx,
           states,
         );
-        final_w[i] = w;
-        final_h[i] = h;
+        final_w[pos] = w;
+        final_h[pos] = h;
       }
     }
   }
@@ -612,7 +769,7 @@ fn layout_row(
   };
 
   let row_inner_h = inner_h.max(final_h.iter().copied().fold(0.0f32, f32::max));
-  for i in 0..n {
+  for (pos, &i) in flow.iter().enumerate() {
     let align = node.children[i]
       .style
       .align_self
@@ -620,12 +777,13 @@ fn layout_row(
     let y = pad.top
       + match align {
         AlignItems::Start | AlignItems::Stretch => 0.0,
-        AlignItems::Center => (row_inner_h - final_h[i]) / 2.0,
-        AlignItems::End => row_inner_h - final_h[i],
+        AlignItems::Center => (row_inner_h - final_h[pos]) / 2.0,
+        AlignItems::End => row_inner_h - final_h[pos],
       };
     translate_node(&mut node.children[i], x, y);
-    x += final_w[i] + gap + extra_gap;
+    x += final_w[pos] + gap + extra_gap;
   }
+  layout_absolute(node, ctx, states);
 
   (natural_h, target_h)
 }
@@ -634,7 +792,6 @@ fn layout_row(
 fn layout_grid(
   node: &mut Node,
   style: &crate::widget::NodeStyle,
-  inner_w: f32,
   avail_w: f32,
   columns: usize,
   gap: f32,
@@ -643,16 +800,19 @@ fn layout_grid(
   states: &HashMap<WidgetId, NodeState>,
 ) -> (f32, f32) {
   let pad = style.padding;
-  let n = node.children.len();
+  let total_children = node.children.len();
+  let flow: Vec<usize> = (0..total_children)
+    .filter(|i| node.children[*i].style.absolute.is_none())
+    .collect();
+  let n = flow.len();
   let cols = columns.max(1);
   let rows = n.div_ceil(cols);
   let col_w = ((avail_w - gap * (cols.saturating_sub(1)) as f32) / cols as f32).max(0.0);
-  let _ = inner_w;
 
   let mut row_heights = vec![0.0f32; rows];
-  for (i, child) in node.children.iter_mut().enumerate() {
-    let (_, h) = layout_node(child, Some(col_w), None, ctx, states);
-    let row = i / cols;
+  for (pos, &i) in flow.iter().enumerate() {
+    let (_, h) = layout_node(&mut node.children[i], Some(col_w), None, ctx, states);
+    let row = pos / cols;
     row_heights[row] = row_heights[row].max(h);
   }
   let natural_content_h = row_heights.iter().sum::<f32>() + gap * (rows.saturating_sub(1)) as f32;
@@ -666,13 +826,88 @@ fn layout_grid(
     y += row_heights[r] + gap;
   }
 
-  for (i, child) in node.children.iter_mut().enumerate() {
-    let row = i / cols;
-    let col = i % cols;
-    let (_, _) = layout_node(child, Some(col_w), Some(row_heights[row]), ctx, states);
+  for (pos, &i) in flow.iter().enumerate() {
+    let row = pos / cols;
+    let col = pos % cols;
+    let _ = layout_node(
+      &mut node.children[i],
+      Some(col_w),
+      Some(row_heights[row]),
+      ctx,
+      states,
+    );
     let x = pad.left + col as f32 * (col_w + gap);
-    translate_node(child, x, row_y[row]);
+    translate_node(&mut node.children[i], x, row_y[row]);
+  }
+
+  for i in 0..total_children {
+    if let Some((ax, ay)) = node.children[i].style.absolute {
+      let cw = if node.children[i].style.width_percent.is_some() {
+        Some(avail_w)
+      } else {
+        None
+      };
+      layout_node(&mut node.children[i], cw, None, ctx, states);
+      translate_node(&mut node.children[i], pad.left + ax, pad.top + ay);
+    }
   }
 
   (natural_h, target_h)
+}
+
+fn layout_collapsible(
+  node: &mut Node,
+  w: f32,
+  assigned_h: Option<f32>,
+  ctx: &mut LayoutCtx,
+  states: &HashMap<WidgetId, NodeState>,
+) -> (f32, f32) {
+  let style = node.style.clone();
+  let pad = style.padding;
+  let gap = style.gap;
+  let open = states.get(&node.id).map(|s| s.open).unwrap_or(false);
+  let header_h = 36.0;
+  node.layout.rect = Rect::new(0.0, 0.0, w, header_h);
+  node.layout.text_width = (w - pad.horizontal()).max(0.0);
+  node.layout.content_width = (w - pad.horizontal()).max(0.0);
+  if !open {
+    fn zero_children(node: &mut Node) {
+      for child in &mut node.children {
+        child.layout.rect = Rect::default();
+        zero_children(child);
+      }
+    }
+    zero_children(node);
+    node.layout.content_height = header_h;
+    return (w, header_h);
+  }
+  let inner_w = (w - pad.horizontal()).max(0.0);
+  let has_children = !node.children.is_empty();
+  let mut y = header_h + if has_children { gap } else { 0.0 };
+  for child in node.children.iter_mut() {
+    let align = child
+      .style
+      .align_self
+      .unwrap_or(if style.align_items == AlignItems::Stretch {
+        AlignItems::Stretch
+      } else {
+        style.align_items
+      });
+    let cw = match align {
+      AlignItems::Stretch => Some(inner_w),
+      _ => None,
+    };
+    let (_, ch) = layout_node(child, cw, None, ctx, states);
+    translate_node(child, pad.left, y);
+    y += ch + gap;
+  }
+  let natural_h = if has_children {
+    y - gap + pad.bottom
+  } else {
+    header_h + pad.bottom
+  };
+  let h = style.height.or(assigned_h).unwrap_or(natural_h);
+  node.layout.rect = Rect::new(0.0, 0.0, w, h);
+  node.layout.content_height = natural_h;
+  (w, h)
 }

@@ -14,6 +14,7 @@ rust-version.workspace = true
 [dependencies]
 glow = "0.16"
 fontdue = "0.9"
+arboard = { version = "3", default-features = false }
 image = { version = "0.25", default-features = false, features = [
   "png",
   "jpeg",

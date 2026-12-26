@@ -23,6 +23,7 @@ pub(crate) type Action = Arc<Mutex<Box<dyn FnMut() + Send + 'static>>>;
 pub(crate) type BoolAction = Arc<Mutex<Box<dyn FnMut(bool) + Send + 'static>>>;
 pub(crate) type StringAction = Arc<Mutex<Box<dyn FnMut(String) + Send + 'static>>>;
 pub(crate) type IndexAction = Arc<Mutex<Box<dyn FnMut(usize) + Send + 'static>>>;
+pub(crate) type FloatAction = Arc<Mutex<Box<dyn FnMut(f32) + Send + 'static>>>;
 
 /// Where an image widget loads its pixels from.
 #[derive(Clone, Debug, PartialEq)]
@@ -135,6 +136,18 @@ pub enum Icon {
   Sun,
   /// Moon (dark theme).
   Moon,
+}
+
+/// How an image is scaled inside its widget box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImageFit {
+  /// Stretch to fill the box (may distort).
+  #[default]
+  Stretch,
+  /// Preserve aspect ratio and fit entirely inside the box.
+  Contain,
+  /// Preserve aspect ratio and cover the box, clipping the overflow.
+  Cover,
 }
 
 /// Visual variants of [`Ui::button`](crate::Ui::button)-family widgets.
@@ -286,8 +299,21 @@ pub struct ContainerStyle {
   pub radius: f32,
   /// Explicit width in logical pixels.
   pub width: Option<f32>,
+  /// Width as a percentage (0..=100) of the parent's inner width.
+  pub width_percent: Option<f32>,
   /// Explicit height in logical pixels.
   pub height: Option<f32>,
+  /// Minimum width in logical pixels.
+  pub min_width: Option<f32>,
+  /// Maximum width in logical pixels.
+  pub max_width: Option<f32>,
+  /// Minimum height in logical pixels.
+  pub min_height: Option<f32>,
+  /// Maximum height in logical pixels.
+  pub max_height: Option<f32>,
+  /// Absolute position (x, y) relative to the parent content box; removes the
+  /// node from the layout flow.
+  pub absolute: Option<(f32, f32)>,
   /// Flex-grow factor inside a `row` or `column`.
   pub grow: f32,
   /// Whether to draw a drop shadow (panels and dropdown popups).
@@ -312,7 +338,13 @@ impl Default for ContainerStyle {
       border_width: 0.0,
       radius: 0.0,
       width: None,
+      width_percent: None,
       height: None,
+      min_width: None,
+      max_width: None,
+      min_height: None,
+      max_height: None,
+      absolute: None,
       grow: 0.0,
       shadow: false,
       clip: false,
@@ -412,6 +444,42 @@ impl ContainerStyle {
     self
   }
 
+  /// Sets the width as a percentage of the parent's inner width.
+  pub fn width_percent(mut self, percent: f32) -> Self {
+    self.width_percent = Some(percent.clamp(0.0, 100.0));
+    self
+  }
+
+  /// Sets the minimum width.
+  pub fn min_width(mut self, width: f32) -> Self {
+    self.min_width = Some(width);
+    self
+  }
+
+  /// Sets the maximum width.
+  pub fn max_width(mut self, width: f32) -> Self {
+    self.max_width = Some(width);
+    self
+  }
+
+  /// Sets the minimum height.
+  pub fn min_height(mut self, height: f32) -> Self {
+    self.min_height = Some(height);
+    self
+  }
+
+  /// Sets the maximum height.
+  pub fn max_height(mut self, height: f32) -> Self {
+    self.max_height = Some(height);
+    self
+  }
+
+  /// Positions the node absolutely inside its parent content box.
+  pub fn absolute(mut self, x: f32, y: f32) -> Self {
+    self.absolute = Some((x, y));
+    self
+  }
+
   /// Enables or disables the drop shadow.
   pub fn shadow(mut self, shadow: bool) -> Self {
     self.shadow = shadow;
@@ -445,7 +513,13 @@ pub(crate) struct NodeStyle {
   pub justify_content: JustifyContent,
   pub wrap: bool,
   pub width: Option<f32>,
+  pub width_percent: Option<f32>,
   pub height: Option<f32>,
+  pub min_width: Option<f32>,
+  pub max_width: Option<f32>,
+  pub min_height: Option<f32>,
+  pub max_height: Option<f32>,
+  pub absolute: Option<(f32, f32)>,
   pub grow: f32,
   pub shadow: bool,
   pub clip: bool,
@@ -468,7 +542,13 @@ impl Default for NodeStyle {
       justify_content: JustifyContent::Start,
       wrap: false,
       width: None,
+      width_percent: None,
       height: None,
+      min_width: None,
+      max_width: None,
+      min_height: None,
+      max_height: None,
+      absolute: None,
       grow: 0.0,
       shadow: false,
       clip: false,
@@ -492,7 +572,13 @@ impl NodeStyle {
       justify_content: style.justify_content,
       wrap: style.wrap,
       width: style.width,
+      width_percent: style.width_percent,
       height: style.height,
+      min_width: style.min_width,
+      max_width: style.max_width,
+      min_height: style.min_height,
+      max_height: style.max_height,
+      absolute: style.absolute,
       grow: style.grow,
       shadow: style.shadow,
       clip: style.clip,
@@ -536,6 +622,13 @@ pub(crate) enum WidgetKind {
     placeholder: String,
     on_change: Option<StringAction>,
     on_submit: Option<Action>,
+    masked: bool,
+  },
+  TextArea {
+    bound: String,
+    placeholder: String,
+    rows: usize,
+    on_change: Option<StringAction>,
   },
   Checkbox {
     label: String,
@@ -557,11 +650,40 @@ pub(crate) enum WidgetKind {
     source: ImageSource,
     width: f32,
     height: f32,
+    fit: ImageFit,
   },
   Icon {
     icon: Icon,
     size: f32,
     color: Option<Color>,
+  },
+  Switch {
+    label: String,
+    bound: bool,
+    on_change: Option<BoolAction>,
+  },
+  Slider {
+    bound: f32,
+    min: f32,
+    max: f32,
+    step: f32,
+    on_change: Option<FloatAction>,
+  },
+  Progress {
+    value: f32,
+  },
+  Tabs {
+    tabs: Vec<String>,
+    bound_selected: usize,
+    on_change: Option<IndexAction>,
+  },
+  Collapsible {
+    title: String,
+    bound_open: bool,
+    on_toggle: Option<BoolAction>,
+  },
+  Spinner {
+    size: f32,
   },
 }
 
@@ -601,11 +723,26 @@ impl std::fmt::Debug for WidgetKind {
         .field("enabled", enabled)
         .finish(),
       Self::TextInput {
-        bound, placeholder, ..
+        bound,
+        placeholder,
+        masked,
+        ..
       } => f
         .debug_struct("TextInput")
         .field("bound", bound)
         .field("placeholder", placeholder)
+        .field("masked", masked)
+        .finish(),
+      Self::TextArea {
+        bound,
+        placeholder,
+        rows,
+        ..
+      } => f
+        .debug_struct("TextArea")
+        .field("bound", bound)
+        .field("placeholder", placeholder)
+        .field("rows", rows)
         .finish(),
       Self::Checkbox { label, bound, .. } => f
         .debug_struct("Checkbox")
@@ -636,17 +773,55 @@ impl std::fmt::Debug for WidgetKind {
         source,
         width,
         height,
+        fit,
       } => f
         .debug_struct("Image")
         .field("source", source)
         .field("width", width)
         .field("height", height)
+        .field("fit", fit)
         .finish(),
       Self::Icon { icon, size, .. } => f
         .debug_struct("Icon")
         .field("icon", icon)
         .field("size", size)
         .finish(),
+      Self::Switch { label, bound, .. } => f
+        .debug_struct("Switch")
+        .field("label", label)
+        .field("bound", bound)
+        .finish(),
+      Self::Slider {
+        bound,
+        min,
+        max,
+        step,
+        ..
+      } => f
+        .debug_struct("Slider")
+        .field("bound", bound)
+        .field("min", min)
+        .field("max", max)
+        .field("step", step)
+        .finish(),
+      Self::Progress { value } => f.debug_struct("Progress").field("value", value).finish(),
+      Self::Tabs {
+        tabs,
+        bound_selected,
+        ..
+      } => f
+        .debug_struct("Tabs")
+        .field("tabs", tabs)
+        .field("bound_selected", bound_selected)
+        .finish(),
+      Self::Collapsible {
+        title, bound_open, ..
+      } => f
+        .debug_struct("Collapsible")
+        .field("title", title)
+        .field("bound_open", bound_open)
+        .finish(),
+      Self::Spinner { size } => f.debug_struct("Spinner").field("size", size).finish(),
     }
   }
 }
@@ -677,6 +852,8 @@ pub(crate) struct Node {
   pub animation: Option<AnimationSpec>,
   /// Key for debugging and stable ids.
   pub key: Option<String>,
+  /// Font family used for text rendered by this node (None = default font).
+  pub font: Option<String>,
   /// Whether this node accepts pointer interaction.
   pub interactive: bool,
 }
@@ -698,10 +875,15 @@ impl Node {
       kind,
       WidgetKind::Button { .. }
         | WidgetKind::TextInput { .. }
+        | WidgetKind::TextArea { .. }
         | WidgetKind::Checkbox { .. }
         | WidgetKind::Radio { .. }
         | WidgetKind::Dropdown { .. }
         | WidgetKind::Scroll { .. }
+        | WidgetKind::Switch { .. }
+        | WidgetKind::Slider { .. }
+        | WidgetKind::Tabs { .. }
+        | WidgetKind::Collapsible { .. }
     );
     Self {
       id,
@@ -713,6 +895,7 @@ impl Node {
       context_menu: None,
       animation: None,
       key: None,
+      font: None,
       interactive,
     }
   }
@@ -723,10 +906,15 @@ impl WidgetKind {
     matches!(
       self,
       Self::TextInput { .. }
+        | Self::TextArea { .. }
         | Self::Button { .. }
         | Self::Checkbox { .. }
         | Self::Radio { .. }
         | Self::Dropdown { .. }
+        | Self::Switch { .. }
+        | Self::Slider { .. }
+        | Self::Tabs { .. }
+        | Self::Collapsible { .. }
     )
   }
 }

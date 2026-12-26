@@ -33,6 +33,13 @@ struct AppState {
   accent: u8,
   size_index: usize,
   items_checked: Vec<bool>,
+  notifications: bool,
+  volume: f32,
+  tab: usize,
+  advanced_open: bool,
+  notes: String,
+  token: String,
+  show_modal: bool,
 }
 
 impl Default for AppState {
@@ -49,6 +56,13 @@ impl Default for AppState {
       accent: 0,
       size_index: 1,
       items_checked: vec![false; LIST_ITEMS],
+      notifications: true,
+      volume: 35.0,
+      tab: 0,
+      advanced_open: false,
+      notes: String::new(),
+      token: String::new(),
+      show_modal: false,
     }
   }
 }
@@ -98,7 +112,7 @@ fn theme_for(accent: u8, dark: bool) -> Theme {
 }
 
 fn build_ui(ui: &mut Ui, app: &AppHandle, snap: &AppState) {
-  ui.window_title("Tauri Native – OpenGL UI");
+  ui.window_title("Tauri Native OpenGL UI");
   ui.set_theme(theme_for(snap.accent, snap.dark));
   let theme = ui.theme().clone();
 
@@ -110,6 +124,50 @@ fn build_ui(ui: &mut Ui, app: &AppHandle, snap: &AppState) {
     |ui| {
       build_sidebar(ui, app, snap, &theme);
       build_content(ui, app, snap, &theme);
+    },
+  );
+
+  let close_app = app.clone();
+  ui.modal(
+    "confirm",
+    "Native modal dialog",
+    snap.show_modal,
+    move || {
+      close_app
+        .state::<Mutex<AppState>>()
+        .lock()
+        .unwrap()
+        .show_modal = false;
+      refresh(&close_app);
+    },
+    |ui| {
+      ui.text("Modals are rendered as an overlay above the window with a scrim and block input to the background.");
+      ui.row_with(
+        ContainerStyle::new()
+          .gap(10.0)
+          .justify(tauri::ui::JustifyContent::End),
+        |ui| {
+          let app_cancel = app.clone();
+          ui.button_secondary("Cancel", move || {
+            app_cancel
+              .state::<Mutex<AppState>>()
+              .lock()
+              .unwrap()
+              .show_modal = false;
+            refresh(&app_cancel);
+          });
+          let app_ok = app.clone();
+          ui.button("Reset counter", move || {
+            {
+              let app_state = app_ok.state::<Mutex<AppState>>();
+              let mut state = app_state.lock().unwrap();
+              state.count = 0;
+              state.show_modal = false;
+            }
+            refresh(&app_ok);
+          });
+        },
+      );
     },
   );
 }
@@ -512,6 +570,119 @@ fn build_widgets_page(ui: &mut Ui, app: &AppHandle, snap: &AppState, theme: &The
         });
         ui.text(format!("Count is {}", snap.count));
       });
+
+      ui.separator();
+
+      ui.label_styled(
+        "Modern controls",
+        16.0,
+        tauri::ui::FontWeight::Semibold,
+        None,
+        tauri::ui::TextAlign::Left,
+        false,
+      );
+
+      let app_switch = app.clone();
+      ui.switch(
+        "notifications",
+        "Enable notifications",
+        snap.notifications,
+        move |checked| {
+          app_switch
+            .state::<Mutex<AppState>>()
+            .lock()
+            .unwrap()
+            .notifications = checked;
+          refresh(&app_switch);
+        },
+      )
+      .tooltip("Animated toggle switch");
+
+      let app_slider = app.clone();
+      ui.slider("volume", snap.volume, 0.0, 100.0, 5.0, move |value| {
+        app_slider.state::<Mutex<AppState>>().lock().unwrap().volume = value;
+        refresh(&app_slider);
+      });
+      ui.caption(format!("Volume: {:.0}%", snap.volume));
+      ui.progress(snap.volume / 100.0);
+
+      let app_tabs = app.clone();
+      ui.tabs(
+        "tabs",
+        &["Overview", "Details", "History"],
+        snap.tab,
+        move |index| {
+          app_tabs.state::<Mutex<AppState>>().lock().unwrap().tab = index;
+          refresh(&app_tabs);
+        },
+      );
+      let tab_text = match snap.tab {
+        1 => "Second tab content: switching tabs is handled natively.",
+        2 => "Third tab content: keyboard Left/Right works when focused.",
+        _ => "First tab content: click a tab or use the arrow keys.",
+      };
+      ui.caption(tab_text);
+
+      let app_collapse = app.clone();
+      ui.collapsible(
+        "advanced",
+        "Advanced settings",
+        snap.advanced_open,
+        move |open| {
+          app_collapse
+            .state::<Mutex<AppState>>()
+            .lock()
+            .unwrap()
+            .advanced_open = open;
+          refresh(&app_collapse);
+        },
+        |ui| {
+          let app_notes = app.clone();
+          ui.text_area(
+            "notes",
+            &snap.notes,
+            "Type multi-line notes…",
+            4,
+            move |value| {
+              app_notes.state::<Mutex<AppState>>().lock().unwrap().notes = value;
+              refresh(&app_notes);
+            },
+          )
+          .tooltip("Multi-line text area with Enter for new lines");
+          let app_pw = app.clone();
+          ui.password_input("token", "", "API token (masked)", move |value| {
+            app_pw.state::<Mutex<AppState>>().lock().unwrap().token = value;
+            refresh(&app_pw);
+          });
+          ui.row_with(
+            ContainerStyle::new()
+              .gap(10.0)
+              .align(tauri::ui::AlignItems::Center),
+            |ui| {
+              ui.spinner(22.0);
+              ui.caption("Spinner requests continuous frames only while visible.");
+            },
+          );
+        },
+      );
+
+      ui.row_with(
+        ContainerStyle::new()
+          .gap(10.0)
+          .align(tauri::ui::AlignItems::Center),
+        |ui| {
+          let app_modal = app.clone();
+          ui.button_secondary("Open modal dialog", move || {
+            app_modal
+              .state::<Mutex<AppState>>()
+              .lock()
+              .unwrap()
+              .show_modal = true;
+            refresh(&app_modal);
+          });
+          ui.caption("Text inputs support selection, clipboard and undo/redo.");
+        },
+      );
     },
   );
 }

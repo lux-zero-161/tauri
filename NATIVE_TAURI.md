@@ -71,14 +71,20 @@ no Chromium, no CEF, no WKWebView and no embedded HTML/CSS/JavaScript pipeline.
   scroll containers, explicit sizes and text wrapping. Layout is computed in logical pixels and
   scaled by the window DPI factor.
 * **Widgets**: labels/headings/captions, buttons (primary, secondary, ghost, danger, disabled),
-  single-line text inputs (caret, selection-less editing, horizontal scroll, placeholder,
-  keyboard navigation), checkboxes, radio groups, dropdowns with animated popup, images
-  (file / encoded bytes / raw RGBA8), 19 procedural icons, tooltips (550 ms hover delay),
-  context menus (right click / keyboard), panels, separators, spacers, scroll containers with
-  draggable scrollbars, tooltips and entrance animations (fade, slide X/Y, scale).
+  single-line text inputs with full editing (caret, selection, horizontal scroll, placeholder,
+  clipboard copy/cut/paste, undo/redo, masked password inputs), multi-line text areas,
+  checkboxes, animated toggle switches, sliders (click + drag + keyboard), progress bars,
+  radio groups, dropdowns with animated popup, tab bars, collapsible sections, modal dialogs
+  (scrim + centered panel + close on Escape/backdrop), animated spinners, images
+  (file / encoded bytes / raw RGBA8 with Stretch / Contain / Cover fitting), 19 procedural
+  icons, tooltips (550 ms hover delay), context menus (right click / keyboard), panels,
+  separators, spacers, scroll containers with draggable scrollbars and entrance animations
+  (fade, slide X/Y, scale).
 * **Input**: pointer move/press/release/wheel, keyboard text and named keys (Enter, Space,
-  Backspace, Delete, Tab/Shift+Tab focus traversal, Escape, arrows, Home/End), modifiers,
-  focus loss, scroll clipping aware hit testing, DPI-aware coordinate conversion.
+  Backspace, Delete, Tab/Shift+Tab focus traversal, Escape, arrows, Home/End, word-wise
+  Ctrl+arrows, Ctrl+A/C/X/V/Z/Y shortcuts), Shift selection and mouse-drag/double-click word
+  selection, modifiers, focus loss, scroll clipping aware hit testing, DPI-aware coordinate
+  conversion, hand cursor on interactive controls.
 * **OpenGL renderer** (`src/render/`):
   * OpenGL 3.3 Core shader pair (`#version 330 core`), single batched vertex/index stream.
   * Rounded rectangles, borders and soft drop shadows evaluated analytically with a signed
@@ -95,6 +101,11 @@ no Chromium, no CEF, no WKWebView and no embedded HTML/CSS/JavaScript pipeline.
   * Offscreen `Framebuffer` helper (`Framebuffer::new`, `resize`, `bind`, `destroy`) and
     `Renderer::render_to_framebuffer`, plus `Renderer::save_screenshot` /
     `Renderer::read_pixels` diagnostics.
+  * Atlas reset: when the atlas fills up, glyph/icon/image caches are cleared and the atlas
+    is recreated automatically instead of dropping content permanently.
+  * Per-widget font families via `Ui::with_font("Family", ...)` or `Response::font("Family")`
+    (fonts registered with `Ui::load_font`); layout, wrapping and rendering all honour the
+    selected font.
   * Per-frame `RendererStats`: draw calls, vertices, indices, glyph cache hits, rasterized
     glyphs, decoded images, frame counter and CPU frame time.
 
@@ -141,9 +152,19 @@ tauri::Builder::default()
           });
           ui.text_input("name", "", "Your name", |value| println!("{value}"));
           ui.checkbox("agree", "I agree", false, |checked| println!("{checked}"));
+          ui.switch("notify", "Notifications", true, |on| println!("{on}"));
+          ui.slider("volume", 50.0, 0.0, 100.0, 5.0, |v| println!("{v}"));
+          ui.progress(0.5);
           ui.radio_group("theme", "dark", "Dark", true, |_| {});
           ui.dropdown("size", &["Small", "Medium", "Large"], 1, |index| println!("{index}"));
+          ui.tabs("tabs", &["Overview", "Details"], 0, |tab| println!("{tab}"));
+          ui.collapsible("more", "Advanced", false, |open| println!("{open}"), |ui| {
+            ui.text_area("notes", "", "Notes", 3, |text| println!("{text}"));
+          });
           ui.button_secondary("Help", || {}).tooltip("Shown after 550 ms");
+          ui.button("Delete", || {}).context_menu(vec![
+            tauri::ui::ContextMenuItem::new("Confirm", || {}),
+          ]);
         },
       );
     })?;
@@ -164,8 +185,18 @@ Useful entry points:
 | `tauri::ui::Ui` | builder methods for containers and widgets; returns a `Response` for per-widget modifiers (`.tooltip`, `.context_menu`, `.animate`, `.width`, `.height`, `.grow`, `.opacity`) |
 | `tauri::ui::Theme` | built-in dark/light themes; `Ui::set_theme`, `set_dark_mode`, `load_font`, `set_default_font` |
 | `tauri::ui::ImageSource` | `from_rgba`, `from_bytes`, `File(path)` |
+| `Response::image_fit(ImageFit)` | image scaling: `Stretch`, `Contain`, `Cover` |
 | `tauri::ui::ContextMenuItem` | context menu entries with callbacks |
 | `tauri::ui::AnimationSpec` | entrance animations (`fade_in`, `slide_in_x`, `slide_in_y`, `scale_in`, `.delay()`, `.easing()`) |
+| `Ui::with_font` / `Response::font` | per-widget custom font family (registered with `Ui::load_font`) |
+| `ContainerStyle` / `Response` sizing | `width`, `height`, `width_percent`, `min_width`, `max_width`, `min_height`, `max_height`, `grow`, `absolute(x, y)` |
+| `Ui::modal(id, title, open, on_close, f)` | modal dialog overlay that blocks background input and closes on Escape/backdrop/Close |
+| `Ui::collapsible(id, title, open, on_toggle, f)` | animated collapsible section with clickable header |
+| `Ui::tabs(id, tabs, selected, on_change)` | tab bar with click and keyboard selection |
+| `Ui::slider(id, value, min, max, step, on_change)` | horizontal slider with drag/keyboard editing |
+| `Ui::switch(id, label, checked, on_change)` | animated toggle switch |
+| `Ui::progress(value)` / `Ui::spinner(size)` | progress bar / continuously animated loading spinner |
+| `Ui::text_area(...)` / `Ui::password_input(...)` | multi-line text area / masked single-line input |
 
 Widget callbacks run on the main thread after the UI tree borrow is released, so a callback
 can freely call `window.ui(...)`, read `app.state::<T>()`, update state and rebuild the
@@ -227,11 +258,26 @@ in the UI.
 * Linux/macOS: see platform status below.
 * Custom UI widgets are not extensible with custom shaders yet; the renderer is fixed to the
   built-in widget set.
-* Layout uses explicit logical pixel values; percentage units are not implemented.
-* Text input has no text selection/clipboard integration yet (typing, caret movement and
-  deletion are supported).
-* IME composition is not wired (winit IME events are ignored).
-* Drag-and-drop file events are not emitted as Tauri `DragDropEvent`s.
+* Layout has `width_percent` but no `height_percent`, no `fr` units, no `z-index` API (use
+  `Ui::modal` for overlays), and grid columns are equal-width only.
+* Text input selection, clipboard (Ctrl+C/X/V via `arboard`), undo/redo, multi-line text
+  areas and masked password inputs are supported; there is no rich text, IME composition,
+  grapheme-cluster-aware editing or drag-and-drop text editing.
+* Labels are not selectable and there is no text shaping for complex scripts (fontdue has no
+  BiDi/Arabic/Indic shaping) and no color emoji; custom fonts must be TTF/OTF registered via
+  `Ui::load_font` and there is no per-glyph fallback chain.
+* Images are packed into the 2048×2048 atlas, so a single image larger than the atlas is
+  skipped; no SVG loader, no async image decoding.
+* There are no table/tree-view/virtualized-list widgets yet (use a scroll container for
+  moderate lists), no toast/snackbar helper, no in-window menu bar, and OS context menus
+  have no submenus/checkable items.
+* Drag-and-drop file events are not emitted as Tauri `DragDropEvent`s; touch/pen gestures
+  are not implemented.
+* No gradients, blur/backdrop effects, z-index stacking or dirty-region partial redraws;
+  the whole tree is re-rendered each frame.
+* No accessibility tree (AccessKit/screen readers) and no reduced-motion/high-contrast
+  integration.
+* Linux/macOS remain unverified in this environment (see platform status below).
 * Taskbar badge/overlay/progress-bar, skip-taskbar, window shadow toggle, `set_enabled`,
   visible-on-all-workspaces and macOS title-bar style setters are no-ops (logged at debug).
 * `cursor_position` returns the last pointer position observed inside a window, not a global
@@ -248,7 +294,7 @@ in the UI.
 
 | Platform | Status |
 | --- | --- |
-| **Windows 10/11 (x64, MSVC)** | **Built, run and verified** in this environment (rustc 1.100.0): OpenGL 3.3 Core context creation, rendering, DPI scale 1.0, mouse clicks on buttons/checkboxes/text input/dropdown, callback-driven UI rebuilds, Rust command execution, managed state, two simultaneous windows, clean exit. Verified with the `tauri-runtime-opengl` smoke example, `tauri-ui` unit/integration tests (17 tests), `tauri` library tests (95 tests) and the `examples/native-ui` application (screenshot + real mouse interaction). |
+| **Windows 10/11 (x64, MSVC)** | **Built, run and verified** in this environment (rustc 1.100.0): OpenGL 3.3 Core context creation, rendering, DPI scale 1.0, mouse clicks on buttons/checkboxes/text input/dropdown/tabs/collapsible headers/modal dialogs, mouse-wheel scrolling, callback-driven UI rebuilds, Rust command execution, managed state, two simultaneous windows, clean exit. Verified with the `tauri-runtime-opengl` smoke example, `tauri-ui` unit/integration tests (31 tests), `tauri` library tests (95 tests) and the `examples/native-ui` application (screenshots of all pages, real mouse clicks and wheel scrolling, plus a Release build and run). |
 | **Linux (X11 / Wayland)** | Code paths are written against winit/glutin (GLX/EGL) and the platform-specific GTK menu/window code was removed, but it has **not been built or tested** here (no Linux toolchain/display in this environment). Treat as experimental until CI or a local Linux build verifies it. |
 | **macOS** | Code paths use winit/glutin (CGL) and existing AppKit window helpers, but it has **not been built or tested** here. Treat as experimental until built and verified on a Mac. |
 
@@ -261,7 +307,9 @@ verification when the workflow runs).
 ## 6. Testing
 
 ```powershell
-# UI engine tests (layout, hit-testing, input editing, widgets, scrolling, animations)
+# UI engine tests (31 tests: layout, hit-testing, text editing/selection/undo,
+# text area/password, switch, slider, tabs, collapsible, modal, spinner, percent/min/max/
+# absolute layout, image fit, custom fonts, scrolling, animations)
 cargo test -p tauri-ui
 
 # Runtime unit tests (window builder conversion, themes, constraints)
@@ -285,11 +333,16 @@ Diagnostics environment variables (debug builds):
 * `NATIVE_UI_AUTO_EXIT_MS=<ms>` exits `examples/native-ui` automatically.
 * `NATIVE_UI_PAGE=0|1|2` selects the initial example page.
 * `NATIVE_UI_MULTI=1` opens a second window.
+* `TAURI_OPENGL_VSYNC=0` disables VSync (default: enabled).
 
 ### Measured observations (Windows, debug build, software/rasterized or local GPU)
 
 * The renderer batches a typical frame into 1–3 draw calls (one base batch plus one per
   active scissor clip such as the scroll content area).
+* VSync is enabled by default (`SwapInterval::Wait(1)`) and can be disabled with
+  `TAURI_OPENGL_VSYNC=0`.
+* When the atlas overflows, caches are reset and textures re-uploaded on demand instead of
+  silently failing; `RendererStats` exposes the per-frame cost.
 * Idle frames are not scheduled: the event loop uses `ControlFlow::Wait` when no animation,
   text caret blink or tooltip timer is pending.
 * `RendererStats` exposes draw calls, vertices/indices, glyph cache hits/misses and CPU frame

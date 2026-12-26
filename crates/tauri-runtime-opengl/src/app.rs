@@ -183,8 +183,15 @@ fn create_window_on_main<T: UserEvent, F: Fn(RawWindow<'_>) + Send + 'static>(
   let gl_context = not_current.make_current(&gl_surface).map_err(|err| {
     Error::WindowOperation(format!("failed to make OpenGL context current: {err}"))
   })?;
-  if let Some(interval) = NonZeroU32::new(1) {
-    let _ = gl_surface.set_swap_interval(&gl_context, SwapInterval::Wait(interval));
+  if std::env::var("TAURI_OPENGL_VSYNC")
+    .map(|v| v != "0")
+    .unwrap_or(true)
+  {
+    if let Some(interval) = NonZeroU32::new(1) {
+      let _ = gl_surface.set_swap_interval(&gl_context, SwapInterval::Wait(interval));
+    }
+  } else {
+    let _ = gl_surface.set_swap_interval(&gl_context, SwapInterval::DontWait);
   }
 
   let gl = Arc::new(unsafe {
@@ -252,6 +259,7 @@ fn create_window_on_main<T: UserEvent, F: Fn(RawWindow<'_>) + Send + 'static>(
     last_frame: std::time::Instant::now(),
     created_at: std::time::Instant::now(),
     screenshot_taken: false,
+    pointer_cursor: false,
     destroyed: false,
   };
   state
@@ -711,12 +719,14 @@ fn handle_window_event<T: UserEvent>(
           Err(_) => return,
         };
         let (x, y) = entry.cursor_pos;
+        let modifiers = entry.modifiers;
         entry.ui.handle_input(
           UiInput::PointerButton {
             x: x as f32,
             y: y as f32,
             button: pointer_button,
             pressed,
+            modifiers: modifiers,
           },
           std::time::Instant::now(),
         );
@@ -782,7 +792,27 @@ fn handle_window_event<T: UserEvent>(
           Err(_) => return,
         };
         let modifiers = entry.modifiers;
-        let special = match &event.logical_key {
+        let shortcut = if modifiers.ctrl || modifiers.super_key {
+          match &event.logical_key {
+            WinitKey::Character(s) => match s.to_lowercase().as_str() {
+              "a" => Some(UiKey::SelectAll),
+              "c" => Some(UiKey::Copy),
+              "x" => Some(UiKey::Cut),
+              "v" => Some(UiKey::Paste),
+              "z" => Some(if modifiers.shift {
+                UiKey::Redo
+              } else {
+                UiKey::Undo
+              }),
+              "y" => Some(UiKey::Redo),
+              _ => None,
+            },
+            _ => None,
+          }
+        } else {
+          None
+        };
+        let special = shortcut.or(match &event.logical_key {
           WinitKey::Named(NamedKey::Enter) => Some(UiKey::Enter),
           WinitKey::Named(NamedKey::Space) => Some(UiKey::Space),
           WinitKey::Named(NamedKey::Backspace) => Some(UiKey::Backspace),
@@ -796,7 +826,7 @@ fn handle_window_event<T: UserEvent>(
           WinitKey::Named(NamedKey::Home) => Some(UiKey::Home),
           WinitKey::Named(NamedKey::End) => Some(UiKey::End),
           _ => None,
-        };
+        });
         if let Some(key) = special {
           if !event.repeat
             || matches!(

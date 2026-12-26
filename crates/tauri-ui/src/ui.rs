@@ -17,8 +17,8 @@ use crate::{
   geometry::{AlignItems, FlexDirection, FontWeight, JustifyContent, Padding, Rect, TextAlign},
   theme::Theme,
   widget::{
-    Action, AnimationSpec, BoolAction, ButtonKind, ContainerStyle, ContextMenuItem, Icon,
-    ImageSource, IndexAction, Node, StringAction, WidgetId, WidgetKind,
+    Action, AnimationSpec, BoolAction, ButtonKind, ContainerStyle, ContextMenuItem, FloatAction,
+    Icon, ImageSource, IndexAction, Node, StringAction, WidgetId, WidgetKind,
   },
 };
 
@@ -94,6 +94,18 @@ pub enum Key {
   Home,
   /// End.
   End,
+  /// Select all text in the focused input (Ctrl/Cmd+A).
+  SelectAll,
+  /// Copy selected text (Ctrl/Cmd+C).
+  Copy,
+  /// Cut selected text (Ctrl/Cmd+X).
+  Cut,
+  /// Paste clipboard text (Ctrl/Cmd+V).
+  Paste,
+  /// Undo text edit (Ctrl/Cmd+Z).
+  Undo,
+  /// Redo text edit (Ctrl/Cmd+Y / Ctrl+Shift+Z).
+  Redo,
 }
 
 /// Input event delivered to a [`Ui`] by the runtime.
@@ -116,6 +128,8 @@ pub enum UiInput {
     button: PointerButton,
     /// True on press, false on release.
     pressed: bool,
+    /// Keyboard modifiers held during the click.
+    modifiers: Modifiers,
   },
   /// Pointer left the window.
   PointerLeft,
@@ -159,6 +173,7 @@ pub(crate) enum BoundValue {
   Bool(bool),
   Text(String),
   Index(usize),
+  Float(f32),
 }
 
 /// Persistent interaction state of a widget, keyed by [`WidgetId`].
@@ -172,7 +187,14 @@ pub(crate) struct NodeState {
   pub text: String,
   /// Cursor position as a byte index into `text`.
   pub cursor: usize,
+  /// Anchor of a text selection (byte index); the cursor is the active end.
+  pub selection_anchor: Option<usize>,
+  pub undo_stack: Vec<String>,
+  pub redo_stack: Vec<String>,
   pub index: usize,
+  pub slider_value: f32,
+  pub open: bool,
+  pub toggle_t: f32,
   pub dropdown_open: bool,
   pub open_t: f32,
   pub hovered_option: Option<usize>,
@@ -194,7 +216,13 @@ impl Default for NodeState {
       selected: false,
       text: String::new(),
       cursor: 0,
+      selection_anchor: None,
+      undo_stack: Vec::new(),
+      redo_stack: Vec::new(),
       index: 0,
+      slider_value: 0.0,
+      open: false,
+      toggle_t: 0.0,
       dropdown_open: false,
       open_t: 0.0,
       hovered_option: None,
@@ -228,6 +256,22 @@ pub(crate) struct TooltipOverlay {
   pub node_id: WidgetId,
   pub text: String,
   pub rect: Rect,
+}
+
+pub(crate) struct ModalState {
+  pub node_id: WidgetId,
+  pub panel: Node,
+  pub on_close: Action,
+  pub rect: Rect,
+}
+
+impl std::fmt::Debug for ModalState {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("ModalState")
+      .field("node_id", &self.node_id)
+      .field("rect", &self.rect)
+      .finish()
+  }
 }
 
 struct BuildScope {
@@ -288,6 +332,55 @@ impl Response<'_> {
     self
   }
 
+  /// Sets the width as a percentage of the parent's inner width.
+  pub fn width_percent(self, percent: f32) -> Self {
+    if let Some(node) = self.ui.node_mut(self.id) {
+      node.style.width_percent = Some(percent.clamp(0.0, 100.0));
+    }
+    self
+  }
+
+  /// Sets the minimum width in logical pixels.
+  pub fn min_width(self, width: f32) -> Self {
+    if let Some(node) = self.ui.node_mut(self.id) {
+      node.style.min_width = Some(width);
+    }
+    self
+  }
+
+  /// Sets the maximum width in logical pixels.
+  pub fn max_width(self, width: f32) -> Self {
+    if let Some(node) = self.ui.node_mut(self.id) {
+      node.style.max_width = Some(width);
+    }
+    self
+  }
+
+  /// Sets the minimum height in logical pixels.
+  pub fn min_height(self, height: f32) -> Self {
+    if let Some(node) = self.ui.node_mut(self.id) {
+      node.style.min_height = Some(height);
+    }
+    self
+  }
+
+  /// Sets the maximum height in logical pixels.
+  pub fn max_height(self, height: f32) -> Self {
+    if let Some(node) = self.ui.node_mut(self.id) {
+      node.style.max_height = Some(height);
+    }
+    self
+  }
+
+  /// Positions the widget absolutely relative to its parent content box,
+  /// removing it from the flex layout flow.
+  pub fn absolute(self, x: f32, y: f32) -> Self {
+    if let Some(node) = self.ui.node_mut(self.id) {
+      node.style.absolute = Some((x, y));
+    }
+    self
+  }
+
   /// Sets the flex-grow factor.
   pub fn grow(self, factor: f32) -> Self {
     if let Some(node) = self.ui.node_mut(self.id) {
@@ -300,6 +393,24 @@ impl Response<'_> {
   pub fn opacity(self, opacity: f32) -> Self {
     if let Some(node) = self.ui.node_mut(self.id) {
       node.style.opacity = opacity.clamp(0.0, 1.0);
+    }
+    self
+  }
+
+  /// Sets how an image widget scales its texture inside its box.
+  pub fn image_fit(self, fit: crate::widget::ImageFit) -> Self {
+    if let Some(node) = self.ui.node_mut(self.id) {
+      if let WidgetKind::Image { fit: node_fit, .. } = &mut node.kind {
+        *node_fit = fit;
+      }
+    }
+    self
+  }
+
+  /// Sets the font family used for text rendered by this widget.
+  pub fn font(self, name: impl Into<String>) -> Self {
+    if let Some(node) = self.ui.node_mut(self.id) {
+      node.font = Some(name.into());
     }
     self
   }
@@ -316,6 +427,7 @@ pub struct Ui {
   pub(crate) theme: Theme,
   theme_explicit: bool,
   title: Option<String>,
+  font_stack: Vec<String>,
   build_stack: Vec<BuildScope>,
   generation: u64,
   pending_actions: Vec<Box<dyn FnOnce() + Send>>,
@@ -324,6 +436,10 @@ pub struct Ui {
   explicit_keys: HashMap<String, WidgetId>,
   pub(crate) focused: Option<WidgetId>,
   pub(crate) active: Option<WidgetId>,
+  text_selecting: Option<WidgetId>,
+  dragging_slider: Option<WidgetId>,
+  last_click: Option<(Instant, WidgetId)>,
+  modifiers: Modifiers,
   pressed_on: Option<WidgetId>,
   pub(crate) hovered: Option<WidgetId>,
   pointer: Option<(f32, f32)>,
@@ -335,6 +451,8 @@ pub struct Ui {
   focus_time: Option<Instant>,
   hover_start: Option<(WidgetId, Instant)>,
   now: Option<Instant>,
+  pub(crate) modal: Option<ModalState>,
+  next_modal: Option<ModalState>,
   pub(crate) dropdown_overlay: Option<DropdownOverlay>,
   pub(crate) menu_overlay: Option<MenuOverlay>,
   pub(crate) tooltip_overlay: Option<TooltipOverlay>,
@@ -371,6 +489,7 @@ impl Ui {
       theme: Theme::dark(),
       theme_explicit: false,
       title: None,
+      font_stack: Vec::new(),
       build_stack: Vec::new(),
       generation: 0,
       pending_actions: Vec::new(),
@@ -379,6 +498,10 @@ impl Ui {
       explicit_keys: HashMap::new(),
       focused: None,
       active: None,
+      text_selecting: None,
+      dragging_slider: None,
+      last_click: None,
+      modifiers: Modifiers::default(),
       pressed_on: None,
       hovered: None,
       pointer: None,
@@ -390,6 +513,8 @@ impl Ui {
       focus_time: None,
       hover_start: None,
       now: None,
+      modal: None,
+      next_modal: None,
       dropdown_overlay: None,
       menu_overlay: None,
       tooltip_overlay: None,
@@ -425,6 +550,19 @@ impl Ui {
   pub fn set_default_font(&mut self, name: &str) {
     self.fonts.lock().unwrap().set_default(name);
     self.dirty_layout = true;
+  }
+
+  /// Runs `f` with `font` as the font family for all widgets created inside,
+  /// e.g. `ui.with_font("Inter", |ui| { ui.text("Hello"); })`.
+  pub fn with_font<R>(&mut self, font: &str, f: impl FnOnce(&mut Ui) -> R) -> R {
+    self.font_stack.push(font.to_string());
+    let result = f(self);
+    self.font_stack.pop();
+    result
+  }
+
+  fn current_font(&self) -> Option<String> {
+    self.font_stack.last().cloned()
   }
 
   /// Returns the names of all registered fonts.
@@ -476,6 +614,8 @@ impl Ui {
   pub fn apply(&mut self, f: impl FnOnce(&mut Ui)) {
     self.generation += 1;
     self.explicit_keys.clear();
+    self.next_modal = None;
+    self.modal = None;
     self.build_stack.clear();
     self.build_stack.push(BuildScope {
       nodes: Vec::new(),
@@ -485,6 +625,7 @@ impl Ui {
     f(self);
     let scope = self.build_stack.pop().expect("build scope");
     self.root = scope.nodes;
+    self.modal = self.next_modal.take();
     let generation = self.generation;
     self.states.retain(|_, s| s.seen == generation);
     self.validate_focus_and_overlays();
@@ -524,7 +665,10 @@ impl Ui {
   // Node helpers
   // ---------------------------------------------------------------------
 
-  fn push_node(&mut self, node: Node) {
+  fn push_node(&mut self, mut node: Node) {
+    if node.font.is_none() {
+      node.font = self.current_font();
+    }
     self
       .build_stack
       .last_mut()
@@ -574,7 +718,15 @@ impl Ui {
         return Some(found);
       }
     }
-    find(&mut self.root, id)
+    if let Some(found) = find(&mut self.root, id) {
+      return Some(found);
+    }
+    if let Some(modal) = self.modal.as_mut() {
+      if let Some(found) = find(std::slice::from_mut(&mut modal.panel), id) {
+        return Some(found);
+      }
+    }
+    None
   }
 
   pub(crate) fn node(&self, id: WidgetId) -> Option<&Node> {
@@ -594,7 +746,15 @@ impl Ui {
         return Some(found);
       }
     }
-    find(&self.root, id)
+    if let Some(found) = find(&self.root, id) {
+      return Some(found);
+    }
+    if let Some(modal) = self.modal.as_ref() {
+      if let Some(found) = find(std::slice::from_ref(&modal.panel), id) {
+        return Some(found);
+      }
+    }
+    None
   }
 
   pub(crate) fn state(&self, id: WidgetId) -> Option<&NodeState> {
@@ -672,6 +832,29 @@ impl Ui {
   /// Returns the text of the currently visible tooltip, if any.
   pub fn tooltip_text(&self) -> Option<&str> {
     self.tooltip_overlay.as_ref().map(|t| t.text.as_str())
+  }
+
+  /// Returns the logical rectangles of the tabs of a tabs widget.
+  pub fn tab_rects(&self, tabs_id: &str) -> Vec<Rect> {
+    let Some(wid) = self.explicit_keys.get(tabs_id) else {
+      return Vec::new();
+    };
+    let Some(node) = self.node(*wid) else {
+      return Vec::new();
+    };
+    let WidgetKind::Tabs { tabs, .. } = &node.kind else {
+      return Vec::new();
+    };
+    let font_px = 15.0 * self.scale as f32;
+    let mut fonts = self.fonts.lock().unwrap();
+    compute_tab_rects(
+      &node.layout.rect,
+      tabs,
+      node.font.as_deref(),
+      &mut fonts,
+      font_px,
+      self.scale as f32,
+    )
   }
 
   // ---------------------------------------------------------------------
@@ -942,12 +1125,34 @@ impl Ui {
     Response { ui: self, id }
   }
 
-  /// Adds a single-line text input.
+  /// Adds a single-line text input with selection, clipboard and undo support.
   pub fn text_input(
     &mut self,
     id: &str,
     value: &str,
     placeholder: &str,
+    on_change: impl FnMut(String) + Send + 'static,
+  ) -> Response<'_> {
+    self.text_input_impl(id, value, placeholder, false, on_change)
+  }
+
+  /// Adds a masked single-line password input.
+  pub fn password_input(
+    &mut self,
+    id: &str,
+    value: &str,
+    placeholder: &str,
+    on_change: impl FnMut(String) + Send + 'static,
+  ) -> Response<'_> {
+    self.text_input_impl(id, value, placeholder, true, on_change)
+  }
+
+  fn text_input_impl(
+    &mut self,
+    id: &str,
+    value: &str,
+    placeholder: &str,
+    masked: bool,
     on_change: impl FnMut(String) + Send + 'static,
   ) -> Response<'_> {
     let wid = self.named_id(id);
@@ -959,6 +1164,7 @@ impl Ui {
         state.bound = Some(bound);
         state.text = value.to_string();
         state.cursor = state.text.len();
+        state.selection_anchor = None;
       }
     }
     let on_change: StringAction = Arc::new(Mutex::new(Box::new(on_change)));
@@ -973,6 +1179,47 @@ impl Ui {
         placeholder: placeholder.to_string(),
         on_change: Some(on_change),
         on_submit: None,
+        masked,
+      },
+      style,
+    );
+    self.push_node(node);
+    Response { ui: self, id: wid }
+  }
+
+  /// Adds a multi-line text area. Pressing Enter inserts a new line.
+  pub fn text_area(
+    &mut self,
+    id: &str,
+    value: &str,
+    placeholder: &str,
+    rows: usize,
+    on_change: impl FnMut(String) + Send + 'static,
+  ) -> Response<'_> {
+    let wid = self.named_id(id);
+    self.register_explicit_key(id, wid);
+    let bound = BoundValue::Text(value.to_string());
+    {
+      let state = self.prepare_state(wid);
+      if state.bound.as_ref() != Some(&bound) {
+        state.bound = Some(bound);
+        state.text = value.to_string();
+        state.cursor = state.text.len();
+        state.selection_anchor = None;
+      }
+    }
+    let on_change: StringAction = Arc::new(Mutex::new(Box::new(on_change)));
+    let mut style = crate::widget::NodeStyle::default();
+    style.radius = 8.0;
+    style.padding = Padding::xy(12.0, 10.0);
+    style.align_items = AlignItems::Start;
+    let node = Node::new(
+      wid,
+      WidgetKind::TextArea {
+        bound: value.to_string(),
+        placeholder: placeholder.to_string(),
+        rows: rows.max(2),
+        on_change: Some(on_change),
       },
       style,
     );
@@ -1129,6 +1376,7 @@ impl Ui {
         source,
         width,
         height,
+        fit: crate::widget::ImageFit::Stretch,
       },
       crate::widget::NodeStyle {
         width: Some(width),
@@ -1164,6 +1412,249 @@ impl Ui {
   // ---------------------------------------------------------------------
   // State helpers used during builds
   // ---------------------------------------------------------------------
+
+  /// Adds a toggle switch control.
+  pub fn switch(
+    &mut self,
+    id: &str,
+    label: &str,
+    checked: bool,
+    on_change: impl FnMut(bool) + Send + 'static,
+  ) -> Response<'_> {
+    let wid = self.named_id(id);
+    self.register_explicit_key(id, wid);
+    let bound = BoundValue::Bool(checked);
+    {
+      let state = self.prepare_state(wid);
+      if state.bound.as_ref() != Some(&bound) {
+        state.bound = Some(bound);
+        state.checked = checked;
+        state.toggle_t = if checked { 1.0 } else { 0.0 };
+      }
+    }
+    let on_change: BoolAction = Arc::new(Mutex::new(Box::new(on_change)));
+    let mut style = crate::widget::NodeStyle::default();
+    style.align_items = AlignItems::Center;
+    let node = Node::new(
+      wid,
+      WidgetKind::Switch {
+        label: label.to_string(),
+        bound: checked,
+        on_change: Some(on_change),
+      },
+      style,
+    );
+    self.push_node(node);
+    Response { ui: self, id: wid }
+  }
+
+  /// Adds a horizontal slider.
+  #[allow(clippy::too_many_arguments)]
+  pub fn slider(
+    &mut self,
+    id: &str,
+    value: f32,
+    min: f32,
+    max: f32,
+    step: f32,
+    on_change: impl FnMut(f32) + Send + 'static,
+  ) -> Response<'_> {
+    let wid = self.named_id(id);
+    self.register_explicit_key(id, wid);
+    let max = if max <= min { min + 1.0 } else { max };
+    let clamped = value.clamp(min, max);
+    let bound = BoundValue::Float(clamped);
+    {
+      let state = self.prepare_state(wid);
+      let changed = match &state.bound {
+        Some(BoundValue::Float(prev)) => (*prev - clamped).abs() > 1e-6,
+        _ => true,
+      };
+      if changed {
+        state.bound = Some(bound);
+        state.slider_value = clamped;
+      }
+    }
+    let on_change: FloatAction = Arc::new(Mutex::new(Box::new(on_change)));
+    let mut style = crate::widget::NodeStyle::default();
+    style.radius = 4.0;
+    let node = Node::new(
+      wid,
+      WidgetKind::Slider {
+        bound: clamped,
+        min,
+        max,
+        step: step.max(0.0),
+        on_change: Some(on_change),
+      },
+      style,
+    );
+    self.push_node(node);
+    Response { ui: self, id: wid }
+  }
+
+  /// Adds a progress bar where `value` is clamped to `0.0..=1.0`.
+  pub fn progress(&mut self, value: f32) -> Response<'_> {
+    let id = self.next_id();
+    let node = Node::new(
+      id,
+      WidgetKind::Progress {
+        value: value.clamp(0.0, 1.0),
+      },
+      crate::widget::NodeStyle::default(),
+    );
+    self.push_node(node);
+    Response { ui: self, id }
+  }
+
+  /// Adds a horizontal tab bar. Clicking a tab selects it.
+  pub fn tabs(
+    &mut self,
+    id: &str,
+    tabs: &[&str],
+    selected: usize,
+    on_change: impl FnMut(usize) + Send + 'static,
+  ) -> Response<'_> {
+    let wid = self.named_id(id);
+    self.register_explicit_key(id, wid);
+    let selected = selected.min(tabs.len().saturating_sub(1));
+    let bound = BoundValue::Index(selected);
+    {
+      let state = self.prepare_state(wid);
+      if state.bound.as_ref() != Some(&bound) {
+        state.bound = Some(bound);
+        state.index = selected;
+      }
+    }
+    let on_change: IndexAction = Arc::new(Mutex::new(Box::new(on_change)));
+    let style = crate::widget::NodeStyle {
+      align_items: AlignItems::Center,
+      gap: 4.0,
+      radius: 8.0,
+      ..Default::default()
+    };
+    let node = Node::new(
+      wid,
+      WidgetKind::Tabs {
+        tabs: tabs.iter().map(|t| t.to_string()).collect(),
+        bound_selected: selected,
+        on_change: Some(on_change),
+      },
+      style,
+    );
+    self.push_node(node);
+    Response { ui: self, id: wid }
+  }
+
+  /// Adds a collapsible section with a clickable header and child content.
+  pub fn collapsible(
+    &mut self,
+    id: &str,
+    title: &str,
+    open: bool,
+    on_toggle: impl FnMut(bool) + Send + 'static,
+    f: impl FnOnce(&mut Ui),
+  ) -> Response<'_> {
+    let wid = self.named_id(id);
+    self.register_explicit_key(id, wid);
+    let bound = BoundValue::Bool(open);
+    {
+      let state = self.prepare_state(wid);
+      if state.bound.as_ref() != Some(&bound) {
+        state.bound = Some(bound);
+        state.open = open;
+      }
+    }
+    let on_toggle: BoolAction = Arc::new(Mutex::new(Box::new(on_toggle)));
+    let children = self.scope_children(wid, f);
+    let style = crate::widget::NodeStyle {
+      padding: Padding::new(12.0, 0.0, 12.0, 12.0),
+      gap: 8.0,
+      radius: 10.0,
+      ..Default::default()
+    };
+    let mut node = Node::new(
+      wid,
+      WidgetKind::Collapsible {
+        title: title.to_string(),
+        bound_open: open,
+        on_toggle: Some(on_toggle),
+      },
+      style,
+    );
+    node.children = children;
+    node.interactive = true;
+    self.push_node(node);
+    Response { ui: self, id: wid }
+  }
+
+  /// Adds an animated loading spinner.
+  pub fn spinner(&mut self, size: f32) -> Response<'_> {
+    let id = self.next_id();
+    let style = crate::widget::NodeStyle {
+      width: Some(size),
+      height: Some(size),
+      ..Default::default()
+    };
+    let node = Node::new(id, WidgetKind::Spinner { size }, style);
+    self.push_node(node);
+    Response { ui: self, id }
+  }
+
+  /// Adds a modal dialog overlay. Clicking the backdrop, the Close button or
+  /// pressing Escape queues `on_close`; the caller is expected to update its
+  /// `open` flag and rebuild the UI.
+  pub fn modal(
+    &mut self,
+    id: &str,
+    title: &str,
+    open: bool,
+    on_close: impl FnMut() + Send + 'static,
+    f: impl FnOnce(&mut Ui),
+  ) {
+    if !open {
+      return;
+    }
+    let modal_key = format!("modal::{id}");
+    let wid = self.named_id(&modal_key);
+    self.register_explicit_key(&modal_key, wid);
+    let on_close: Action = Arc::new(Mutex::new(Box::new(on_close)));
+    let close_cb = on_close.clone();
+    let children = self.scope_children(wid, |ui| {
+      ui.row_with(
+        ContainerStyle::new()
+          .justify(JustifyContent::SpaceBetween)
+          .align(AlignItems::Center)
+          .gap(10.0),
+        |ui| {
+          ui.heading(title);
+          let cb = close_cb.clone();
+          ui.button_ghost("Close", move || {
+            (cb.lock().unwrap())();
+          });
+        },
+      );
+      f(ui);
+    });
+    let node_style = crate::widget::NodeStyle {
+      padding: Padding::all(20.0),
+      gap: 14.0,
+      radius: 12.0,
+      background: Some(self.theme.surface),
+      border_color: Some(self.theme.border),
+      border_width: 1.0,
+      shadow: true,
+      ..Default::default()
+    };
+    let mut panel = Node::new(wid, WidgetKind::Panel, node_style);
+    panel.children = children;
+    self.next_modal = Some(ModalState {
+      node_id: wid,
+      panel,
+      on_close,
+      rect: Rect::default(),
+    });
+  }
 
   fn validate_focus_and_overlays(&mut self) {
     if let Some(focused) = self.focused {
@@ -1246,7 +1737,9 @@ impl Ui {
         y,
         button,
         pressed,
+        modifiers,
       } => {
+        self.modifiers = modifiers;
         self.pointer_phys = Some((x, y));
         self.pointer = Some(self.to_logical(x, y));
         self.update_pointer_state(now);
@@ -1273,6 +1766,8 @@ impl Ui {
         self.tooltip_overlay = None;
         self.active = None;
         self.pressed_on = None;
+        self.text_selecting = None;
+        self.dragging_slider = None;
         for state in self.states.values_mut() {
           state.scroll_drag = None;
         }
@@ -1292,6 +1787,8 @@ impl Ui {
         if !focused {
           self.active = None;
           self.pressed_on = None;
+          self.text_selecting = None;
+          self.dragging_slider = None;
           self.hovered = None;
           self.tooltip_overlay = None;
           for state in self.states.values_mut() {
@@ -1352,6 +1849,22 @@ impl Ui {
   }
 
   fn update_pointer_state(&mut self, now: Instant) {
+    // Text selection dragging.
+    if let Some(id) = self.text_selecting {
+      if let Some((px, py)) = self.pointer {
+        self.set_cursor_from_pointer(id, px, py, true, false);
+      }
+      self.update_hovered();
+      return;
+    }
+    // Slider dragging.
+    if let Some(id) = self.dragging_slider {
+      if let Some((px, _)) = self.pointer {
+        self.set_slider_from_pointer(id, px);
+      }
+      self.update_hovered();
+      return;
+    }
     // Scrollbar dragging takes priority.
     let dragging = self
       .states
@@ -1583,6 +2096,17 @@ impl Ui {
       // Click elsewhere closes the dropdown and continues as a normal click.
     }
 
+    // Modal overlays block interaction with the background.
+    if let Some(modal) = &self.modal {
+      if !modal.rect.contains(px, py) {
+        let cb = modal.on_close.clone();
+        self
+          .pending_actions
+          .push(Box::new(move || (cb.lock().unwrap())()));
+        return;
+      }
+    }
+
     let hit = self.hit_test_interactive(px, py);
     let Some(id) = hit else {
       self.focused = None;
@@ -1593,12 +2117,16 @@ impl Ui {
       return;
     };
     let kind_tag = self.node(id).map(|n| match &n.kind {
-      WidgetKind::TextInput { .. } => 1,
+      WidgetKind::TextInput { .. } | WidgetKind::TextArea { .. } => 1,
       WidgetKind::Scroll { .. } => 2,
       WidgetKind::Button { .. } => 3,
       WidgetKind::Checkbox { .. } => 4,
       WidgetKind::Radio { .. } => 5,
       WidgetKind::Dropdown { .. } => 6,
+      WidgetKind::Slider { .. } => 7,
+      WidgetKind::Switch { .. } => 8,
+      WidgetKind::Collapsible { .. } => 9,
+      WidgetKind::Tabs { .. } => 10,
       _ => 0,
     });
     match kind_tag {
@@ -1607,7 +2135,18 @@ impl Ui {
         self.focus_time = Some(now);
         self.active = Some(id);
         self.pressed_on = Some(id);
-        self.set_cursor_from_pointer(id, px, py);
+        let double_click = self.last_click.is_some_and(|(t, prev)| {
+          prev == id && now.saturating_duration_since(t) < Duration::from_millis(400)
+        });
+        self.last_click = Some((now, id));
+        self.set_cursor_from_pointer(
+          id,
+          px,
+          py,
+          self.modifiers.shift || double_click,
+          double_click,
+        );
+        self.text_selecting = Some(id);
       }
       Some(2) => {
         self.focused = None;
@@ -1640,11 +2179,27 @@ impl Ui {
         self.pressed_on = Some(id);
         self.open_dropdown(id);
       }
+      Some(7) => {
+        self.focused = Some(id);
+        self.focus_time = Some(now);
+        self.active = Some(id);
+        self.pressed_on = Some(id);
+        self.dragging_slider = Some(id);
+        self.set_slider_from_pointer(id, px);
+      }
+      Some(8) | Some(9) | Some(10) => {
+        self.focused = Some(id);
+        self.focus_time = Some(now);
+        self.active = Some(id);
+        self.pressed_on = Some(id);
+      }
       _ => {}
     }
   }
 
   fn handle_pointer_release(&mut self, _now: Instant) {
+    self.text_selecting = None;
+    self.dragging_slider = None;
     let Some((px, py)) = self.pointer else {
       self.active = None;
       self.pressed_on = None;
@@ -1677,6 +2232,9 @@ impl Ui {
       Button(bool, Option<Action>),
       Checkbox(Option<BoolAction>),
       Radio(String, String, Option<BoolAction>),
+      Switch(Option<BoolAction>),
+      Collapsible(Option<BoolAction>, bool),
+      Tabs(usize),
     }
     let release = match self.node(id).map(|n| (&n.kind, n.key.clone())) {
       Some((
@@ -1694,6 +2252,14 @@ impl Ui {
         },
         key,
       )) => ReleaseAction::Radio(group.clone(), key.unwrap_or_default(), on_change.clone()),
+      Some((WidgetKind::Switch { on_change, .. }, _)) => ReleaseAction::Switch(on_change.clone()),
+      Some((WidgetKind::Collapsible { on_toggle, .. }, _)) => {
+        let header_hit = self.node(id).is_some_and(|n| py <= n.layout.rect.y + 36.0);
+        ReleaseAction::Collapsible(on_toggle.clone(), header_hit)
+      }
+      Some((WidgetKind::Tabs { .. }, _)) => {
+        ReleaseAction::Tabs(self.tab_index_at(id, px).unwrap_or(usize::MAX))
+      }
       _ => ReleaseAction::None,
     };
     let action: Option<Box<dyn FnOnce() + Send>> = match release {
@@ -1717,46 +2283,230 @@ impl Ui {
         self.radio_groups.insert(group, node_key);
         cb.map(|cb| Box::new(move || (cb.lock().unwrap())(true)) as Box<dyn FnOnce() + Send>)
       }
+      ReleaseAction::Switch(cb) => {
+        let new_value = {
+          let state = self.state_mut(id);
+          state.checked = !state.checked;
+          state.checked
+        };
+        cb.map(|cb| Box::new(move || (cb.lock().unwrap())(new_value)) as Box<dyn FnOnce() + Send>)
+      }
+      ReleaseAction::Collapsible(cb, header_hit) => {
+        if header_hit {
+          let open = {
+            let state = self.state_mut(id);
+            state.open = !state.open;
+            state.open
+          };
+          self.dirty_layout = true;
+          cb.map(|cb| Box::new(move || (cb.lock().unwrap())(open)) as Box<dyn FnOnce() + Send>)
+        } else {
+          None
+        }
+      }
+      ReleaseAction::Tabs(index) => {
+        if index != usize::MAX {
+          self.select_tab_index(id, index);
+        }
+        None
+      }
     };
     if let Some(action) = action {
       self.pending_actions.push(action);
     }
   }
 
-  fn set_cursor_from_pointer(&mut self, id: WidgetId, px: f32, _py: f32) {
+  fn set_slider_from_pointer(&mut self, id: WidgetId, px: f32) {
     let Some(node) = self.node(id) else {
       return;
     };
-    let text_left = node.layout.rect.x + 12.0;
+    let (min, max, step) = match &node.kind {
+      WidgetKind::Slider { min, max, step, .. } => (*min, *max, *step),
+      _ => return,
+    };
+    let rect = node.layout.rect;
+    let track_left = rect.x + 8.0;
+    let track_w = (rect.width - 16.0).max(1.0);
+    let frac = ((px - track_left) / track_w).clamp(0.0, 1.0);
+    let raw = min + frac * (max - min);
+    self.set_slider_value(id, raw, step);
+  }
+
+  fn set_slider_value(&mut self, id: WidgetId, raw: f32, step: f32) {
+    let (min, max) = match self.node(id).map(|n| &n.kind) {
+      Some(WidgetKind::Slider { min, max, .. }) => (*min, *max),
+      _ => return,
+    };
+    let mut value = raw.clamp(min, max);
+    if step > 0.0 {
+      value = min + ((value - min) / step).round() * step;
+      value = value.clamp(min, max);
+    }
+    let changed = self
+      .states
+      .get(&id)
+      .map(|s| (s.slider_value - value).abs() > 1e-5)
+      .unwrap_or(true);
+    if !changed {
+      return;
+    }
+    self.state_mut(id).slider_value = value;
+    let cb = self.node(id).and_then(|n| match &n.kind {
+      WidgetKind::Slider { on_change, .. } => on_change.clone(),
+      _ => None,
+    });
+    if let Some(cb) = cb {
+      self
+        .pending_actions
+        .push(Box::new(move || (cb.lock().unwrap())(value)));
+    }
+  }
+
+  fn select_tab_index(&mut self, id: WidgetId, index: usize) {
+    let count = self
+      .node(id)
+      .and_then(|n| match &n.kind {
+        WidgetKind::Tabs { tabs, .. } => Some(tabs.len()),
+        _ => None,
+      })
+      .unwrap_or(0);
+    if count == 0 {
+      return;
+    }
+    let index = index.min(count - 1);
+    let changed = self
+      .states
+      .get(&id)
+      .map(|s| s.index != index)
+      .unwrap_or(true);
+    if !changed {
+      return;
+    }
+    self.state_mut(id).index = index;
+    let cb = self.node(id).and_then(|n| match &n.kind {
+      WidgetKind::Tabs { on_change, .. } => on_change.clone(),
+      _ => None,
+    });
+    if let Some(cb) = cb {
+      self
+        .pending_actions
+        .push(Box::new(move || (cb.lock().unwrap())(index)));
+    }
+  }
+
+  fn tab_index_at(&self, id: WidgetId, px: f32) -> Option<usize> {
+    let node = self.node(id)?;
+    let tabs = match &node.kind {
+      WidgetKind::Tabs { tabs, .. } => tabs.clone(),
+      _ => return None,
+    };
+    let font_px = 15.0 * self.scale as f32;
+    let mut fonts = self.fonts.lock().unwrap();
+    let rects = compute_tab_rects(
+      &node.layout.rect,
+      &tabs,
+      node.font.as_deref(),
+      &mut fonts,
+      font_px,
+      self.scale as f32,
+    );
+    let py = self.pointer.map(|(_, y)| y).unwrap_or(node.layout.rect.y);
+    rects.iter().position(|r| r.contains(px, py))
+  }
+
+  fn set_cursor_from_pointer(
+    &mut self,
+    id: WidgetId,
+    px: f32,
+    py: f32,
+    extend: bool,
+    select_word: bool,
+  ) {
+    let Some(node) = self.node(id) else {
+      return;
+    };
+    let is_textarea = matches!(node.kind, WidgetKind::TextArea { .. });
     let state = self.states.get(&id).cloned().unwrap_or_default();
     let font_px = 15.0 * self.scale as f32;
-    let input_scroll = self.input_scroll_x(node, &state, font_px);
-    let target = px - text_left + input_scroll;
-    let text = state.text.clone();
     let scale = self.scale as f32;
-    let mut best = 0usize;
-    let mut best_dist = f32::MAX;
-    let mut advance = 0.0f32;
-    let mut idx = 0usize;
+    let rect = node.layout.rect;
+    let new_cursor;
     {
       let mut fonts = self.fonts.lock().unwrap();
-      loop {
-        let dist = (advance / scale - target).abs();
-        if dist < best_dist {
-          best_dist = dist;
-          best = idx;
+      if is_textarea {
+        let font = node.font.clone();
+        let line_h = fonts.line_metrics(font.as_deref(), font_px).1 / scale;
+        let pad_top = node.style.padding.top;
+        let pad_left = node.style.padding.left;
+        let lines = visual_lines(&state.text);
+        let mut line_idx = (((py - rect.y - pad_top) / line_h.max(1.0)).floor()).max(0.0) as usize;
+        line_idx = line_idx.min(lines.len().saturating_sub(1));
+        let (line_start, line) = &lines[line_idx];
+        let target = (px - rect.x - pad_left).max(0.0);
+        let mut advance = 0.0f32;
+        let mut best = 0usize;
+        let mut best_dist = f32::MAX;
+        let mut idx = 0usize;
+        loop {
+          let dist = (advance / scale - target).abs();
+          if dist < best_dist {
+            best_dist = dist;
+            best = idx;
+          }
+          if idx >= line.len() {
+            break;
+          }
+          let ch = line[idx..].chars().next().unwrap();
+          advance += fonts.advance(font.as_deref(), ch, font_px);
+          idx += ch.len_utf8();
         }
-        if idx >= text.len() {
-          break;
+        new_cursor = (*line_start + best).min(state.text.len());
+      } else {
+        let text_left = rect.x + node.style.padding.left;
+        let input_scroll = input_scroll_for(
+          &state,
+          &mut fonts,
+          node.font.as_deref(),
+          font_px,
+          scale,
+          node,
+        );
+        let target = px - text_left + input_scroll;
+        let text = &state.text;
+        let mut advance = 0.0f32;
+        let mut best = 0usize;
+        let mut best_dist = f32::MAX;
+        let mut idx = 0usize;
+        loop {
+          let dist = (advance / scale - target).abs();
+          if dist < best_dist {
+            best_dist = dist;
+            best = idx;
+          }
+          if idx >= text.len() {
+            break;
+          }
+          let ch = text[idx..].chars().next().unwrap();
+          advance += fonts.advance(node.font.as_deref(), ch, font_px);
+          idx += ch.len_utf8();
         }
-        let ch = text[idx..].chars().next().unwrap();
-        advance += fonts.advance(None, ch, font_px);
-        idx += ch.len_utf8();
+        new_cursor = best;
       }
     }
-    if let Some(state) = self.states.get_mut(&id) {
-      state.cursor = best;
-    }
+    let (final_anchor, final_cursor) = if select_word {
+      let (start, end) = word_bounds(&state.text, new_cursor);
+      (Some(start), end)
+    } else if extend {
+      (
+        Some(state.selection_anchor.unwrap_or(state.cursor)),
+        new_cursor,
+      )
+    } else {
+      (Some(new_cursor), new_cursor)
+    };
+    let state = self.state_mut(id);
+    state.cursor = final_cursor;
+    state.selection_anchor = final_anchor;
     self.focus_time = Some(Instant::now());
   }
 
@@ -1772,6 +2522,13 @@ impl Ui {
           state.dropdown_open = false;
           state.hovered_option = None;
         }
+        return;
+      }
+      if let Some(modal) = &self.modal {
+        let cb = modal.on_close.clone();
+        self
+          .pending_actions
+          .push(Box::new(move || (cb.lock().unwrap())()));
         return;
       }
       self.focused = None;
@@ -1851,103 +2608,74 @@ impl Ui {
       }
     }
 
+    if let Some(id) = self.focused {
+      let kind = self.node(id).map(|n| match &n.kind {
+        WidgetKind::Slider { .. } => 1,
+        WidgetKind::Tabs { .. } => 2,
+        _ => 0,
+      });
+      match kind {
+        Some(1) => {
+          let (min, max, step) = match self.node(id).map(|n| &n.kind) {
+            Some(WidgetKind::Slider { min, max, step, .. }) => (*min, *max, *step),
+            _ => (0.0, 1.0, 0.0),
+          };
+          let cur = self.states.get(&id).map(|s| s.slider_value).unwrap_or(min);
+          let delta = if step > 0.0 { step } else { (max - min) / 10.0 };
+          let new_value = match key {
+            Key::Left => Some(cur - delta),
+            Key::Right => Some(cur + delta),
+            Key::Home => Some(min),
+            Key::End => Some(max),
+            _ => None,
+          };
+          if let Some(value) = new_value {
+            self.set_slider_value(id, value, step);
+            self.focus_time = Some(now);
+            return;
+          }
+        }
+        Some(2) => {
+          let count = self
+            .node(id)
+            .and_then(|n| match &n.kind {
+              WidgetKind::Tabs { tabs, .. } => Some(tabs.len()),
+              _ => None,
+            })
+            .unwrap_or(0);
+          let cur = self.states.get(&id).map(|s| s.index).unwrap_or(0);
+          let new_index = match key {
+            Key::Left if cur > 0 => Some(cur - 1),
+            Key::Right if cur + 1 < count => Some(cur + 1),
+            Key::Home => Some(0),
+            Key::End if count > 0 => Some(count - 1),
+            _ => None,
+          };
+          if let Some(index) = new_index {
+            self.select_tab_index(id, index);
+            self.focus_time = Some(now);
+            return;
+          }
+        }
+        _ => {}
+      }
+    }
+
     if key == Key::Tab {
       self.focus_next(modifiers.shift, now);
       return;
     }
 
     // Text input editing.
-    let focused_is_input = self
-      .focused
-      .and_then(|id| self.node(id))
-      .is_some_and(|n| matches!(n.kind, WidgetKind::TextInput { .. }));
-    if focused_is_input {
+    let focused_text = self.focused.and_then(|id| self.node(id)).is_some_and(|n| {
+      matches!(
+        n.kind,
+        WidgetKind::TextInput { .. } | WidgetKind::TextArea { .. }
+      )
+    });
+    if focused_text {
       let id = self.focused.unwrap();
-      match key {
-        Key::Backspace => {
-          let (changed, text) = {
-            let state = self.state_mut(id);
-            let mut new_cursor = state.cursor;
-            let mut changed = false;
-            if new_cursor > 0 {
-              let prev = state.text[..new_cursor]
-                .char_indices()
-                .next_back()
-                .map(|(i, _)| i)
-                .unwrap_or(0);
-              state.text.replace_range(prev..new_cursor, "");
-              new_cursor = prev;
-              state.cursor = new_cursor;
-              changed = true;
-            }
-            (changed, state.text.clone())
-          };
-          if changed {
-            self.focus_time = Some(now);
-            self.fire_input_change(id, text);
-          }
-        }
-        Key::Delete => {
-          let (changed, text) = {
-            let state = self.state_mut(id);
-            let mut changed = false;
-            if state.cursor < state.text.len() {
-              let next = state.text[state.cursor..]
-                .char_indices()
-                .nth(1)
-                .map(|(i, _)| state.cursor + i)
-                .unwrap_or(state.text.len());
-              state.text.replace_range(state.cursor..next, "");
-              changed = true;
-            }
-            (changed, state.text.clone())
-          };
-          if changed {
-            self.focus_time = Some(now);
-            self.fire_input_change(id, text);
-          }
-        }
-        Key::Left => {
-          let state = self.state_mut(id);
-          if state.cursor > 0 {
-            state.cursor = state.text[..state.cursor]
-              .char_indices()
-              .next_back()
-              .map(|(i, _)| i)
-              .unwrap_or(0);
-          }
-          self.focus_time = Some(now);
-        }
-        Key::Right => {
-          let state = self.state_mut(id);
-          if state.cursor < state.text.len() {
-            let ch = state.text[state.cursor..].chars().next().unwrap();
-            state.cursor += ch.len_utf8();
-          }
-          self.focus_time = Some(now);
-        }
-        Key::Home => {
-          self.state_mut(id).cursor = 0;
-          self.focus_time = Some(now);
-        }
-        Key::End => {
-          let len = self.state_mut(id).text.len();
-          self.state_mut(id).cursor = len;
-          self.focus_time = Some(now);
-        }
-        Key::Enter => {
-          let submit = self.node(id).and_then(|n| match &n.kind {
-            WidgetKind::TextInput { on_submit, .. } => on_submit.clone(),
-            _ => None,
-          });
-          if let Some(cb) = submit {
-            self
-              .pending_actions
-              .push(Box::new(move || (cb.lock().unwrap())()));
-          }
-        }
-        _ => {}
-      }
+      self.handle_text_input_key(id, key, modifiers, now);
       return;
     }
 
@@ -1960,6 +2688,8 @@ impl Ui {
           WidgetKind::Radio { .. } => 5,
           WidgetKind::Dropdown { .. } => 6,
           WidgetKind::TextInput { .. } => 1,
+          WidgetKind::Switch { .. } => 8,
+          WidgetKind::Collapsible { .. } => 9,
           _ => 0,
         });
         match tag {
@@ -2015,9 +2745,316 @@ impl Ui {
             }
           }
           Some(6) => self.open_dropdown(id),
+          Some(8) => {
+            let new_value = {
+              let state = self.state_mut(id);
+              state.checked = !state.checked;
+              state.checked
+            };
+            let change = self.node(id).and_then(|n| match &n.kind {
+              WidgetKind::Switch { on_change, .. } => on_change.clone(),
+              _ => None,
+            });
+            if let Some(cb) = change {
+              self
+                .pending_actions
+                .push(Box::new(move || (cb.lock().unwrap())(new_value)));
+            }
+          }
+          Some(9) => {
+            let open = {
+              let state = self.state_mut(id);
+              state.open = !state.open;
+              state.open
+            };
+            let change = self.node(id).and_then(|n| match &n.kind {
+              WidgetKind::Collapsible { on_toggle, .. } => on_toggle.clone(),
+              _ => None,
+            });
+            if let Some(cb) = change {
+              self
+                .pending_actions
+                .push(Box::new(move || (cb.lock().unwrap())(open)));
+            }
+          }
           _ => {}
         }
       }
+    }
+  }
+
+  fn handle_text_input_key(&mut self, id: WidgetId, key: Key, modifiers: Modifiers, now: Instant) {
+    let is_textarea = matches!(
+      self.node(id).map(|n| &n.kind),
+      Some(WidgetKind::TextArea { .. })
+    );
+    let ctrl = modifiers.ctrl || modifiers.super_key;
+    match key {
+      Key::Backspace => {
+        let state = self.states.get(&id).cloned().unwrap_or_default();
+        if let Some((s, e)) = Self::selection_range(&state) {
+          self.edit_text(id, Some((s, e)), "", Some(s), now);
+        } else if state.cursor > 0 {
+          let prev = prev_char_boundary(&state.text, state.cursor);
+          self.edit_text(id, Some((prev, state.cursor)), "", Some(prev), now);
+        }
+      }
+      Key::Delete => {
+        let state = self.states.get(&id).cloned().unwrap_or_default();
+        if let Some((s, e)) = Self::selection_range(&state) {
+          self.edit_text(id, Some((s, e)), "", Some(s), now);
+        } else if state.cursor < state.text.len() {
+          let next = next_char_boundary(&state.text, state.cursor);
+          self.edit_text(id, Some((state.cursor, next)), "", None, now);
+        }
+      }
+      Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End => {
+        self.move_text_cursor(id, key, modifiers.shift, ctrl, is_textarea);
+        self.focus_time = Some(now);
+      }
+      Key::Enter => {
+        if is_textarea {
+          self.edit_text(id, None, "\n", None, now);
+        } else {
+          let submit = self.node(id).and_then(|n| match &n.kind {
+            WidgetKind::TextInput { on_submit, .. } => on_submit.clone(),
+            _ => None,
+          });
+          if let Some(cb) = submit {
+            self
+              .pending_actions
+              .push(Box::new(move || (cb.lock().unwrap())()));
+          }
+        }
+      }
+      Key::Space => {
+        self.edit_text(id, None, " ", None, now);
+      }
+      Key::SelectAll => {
+        let len = self.states.get(&id).map(|s| s.text.len()).unwrap_or(0);
+        let state = self.state_mut(id);
+        state.selection_anchor = Some(0);
+        state.cursor = len;
+        self.focus_time = Some(now);
+      }
+      Key::Copy => {
+        if let Some(state) = self.states.get(&id) {
+          if let Some((s, e)) = Self::selection_range(state) {
+            set_clipboard(&state.text[s..e]);
+          }
+        }
+      }
+      Key::Cut => {
+        let state = self.states.get(&id).cloned().unwrap_or_default();
+        if let Some((s, e)) = Self::selection_range(&state) {
+          set_clipboard(&state.text[s..e]);
+          self.edit_text(id, Some((s, e)), "", Some(s), now);
+        }
+      }
+      Key::Paste => {
+        if let Some(clip) = get_clipboard() {
+          let insert = if is_textarea {
+            clip
+          } else {
+            clip.replace("\r", "").replace("\n", " ")
+          };
+          self.edit_text(id, None, &insert, None, now);
+        }
+      }
+      Key::Undo => self.undo_text(id, now),
+      Key::Redo => self.redo_text(id, now),
+      _ => {}
+    }
+  }
+
+  pub(crate) fn selection_range(state: &NodeState) -> Option<(usize, usize)> {
+    let anchor = state.selection_anchor?;
+    let cursor = state.cursor.min(state.text.len());
+    let anchor = anchor.min(state.text.len());
+    if anchor == cursor {
+      None
+    } else if anchor < cursor {
+      Some((anchor, cursor))
+    } else {
+      Some((cursor, anchor))
+    }
+  }
+
+  fn move_text_cursor(
+    &mut self,
+    id: WidgetId,
+    key: Key,
+    shift: bool,
+    word: bool,
+    is_textarea: bool,
+  ) {
+    let state = self.states.get(&id).cloned().unwrap_or_default();
+    let text = &state.text;
+    let cursor = state.cursor.min(text.len());
+    let selection = Self::selection_range(&state);
+    let mut new_cursor = cursor;
+    match key {
+      Key::Left => {
+        if !shift {
+          if let Some((s, _)) = selection {
+            new_cursor = s;
+          } else if word {
+            new_cursor = prev_word_boundary(text, cursor);
+          } else {
+            new_cursor = prev_char_boundary(text, cursor);
+          }
+        } else {
+          new_cursor = if word {
+            prev_word_boundary(text, cursor)
+          } else {
+            prev_char_boundary(text, cursor)
+          };
+        }
+      }
+      Key::Right => {
+        if !shift {
+          if let Some((_, e)) = selection {
+            new_cursor = e;
+          } else if word {
+            new_cursor = next_word_boundary(text, cursor);
+          } else {
+            new_cursor = next_char_boundary(text, cursor);
+          }
+        } else {
+          new_cursor = if word {
+            next_word_boundary(text, cursor)
+          } else {
+            next_char_boundary(text, cursor)
+          };
+        }
+      }
+      Key::Home => {
+        if is_textarea {
+          new_cursor = line_start(text, cursor);
+        } else {
+          new_cursor = 0;
+        }
+      }
+      Key::End => {
+        if is_textarea {
+          new_cursor = line_end(text, cursor);
+        } else {
+          new_cursor = text.len();
+        }
+      }
+      Key::Up | Key::Down => {
+        if !is_textarea {
+          return;
+        }
+        let start = line_start(text, cursor);
+        let end = line_end(text, cursor);
+        let column = cursor - start;
+        if key == Key::Up {
+          if start > 0 {
+            let prev_end = start - 1;
+            let prev_start = line_start(text, prev_end);
+            let prev_len = prev_end - prev_start;
+            new_cursor = prev_start + column.min(prev_len);
+            while new_cursor > prev_start && !text.is_char_boundary(new_cursor) {
+              new_cursor -= 1;
+            }
+          }
+        } else if end < text.len() {
+          let next_start = end + 1;
+          let next_end = line_end(text, next_start);
+          let next_len = next_end - next_start;
+          new_cursor = next_start + column.min(next_len);
+          while new_cursor > next_start && !text.is_char_boundary(new_cursor) {
+            new_cursor -= 1;
+          }
+        }
+      }
+      _ => return,
+    }
+    let state = self.state_mut(id);
+    if shift {
+      let anchor = state.selection_anchor.unwrap_or(cursor);
+      state.selection_anchor = Some(anchor);
+      state.cursor = new_cursor;
+    } else {
+      state.selection_anchor = None;
+      state.cursor = new_cursor;
+    }
+  }
+
+  fn edit_text(
+    &mut self,
+    id: WidgetId,
+    delete: Option<(usize, usize)>,
+    insert: &str,
+    new_cursor: Option<usize>,
+    now: Instant,
+  ) -> bool {
+    let (changed, text) = {
+      let state = self.state_mut(id);
+      let (s, e) = delete
+        .unwrap_or_else(|| Self::selection_range(state).unwrap_or((state.cursor, state.cursor)));
+      let s = s.min(state.text.len());
+      let e = e.min(state.text.len()).max(s);
+      let mut new_text = String::with_capacity(state.text.len() + insert.len());
+      new_text.push_str(&state.text[..s]);
+      new_text.push_str(insert);
+      new_text.push_str(&state.text[e..]);
+      let changed = new_text != state.text;
+      if changed {
+        state.undo_stack.push(state.text.clone());
+        if state.undo_stack.len() > 100 {
+          state.undo_stack.remove(0);
+        }
+        state.redo_stack.clear();
+        state.text = new_text;
+        state.cursor = new_cursor.unwrap_or(s + insert.len()).min(state.text.len());
+        state.selection_anchor = None;
+      }
+      (changed, state.text.clone())
+    };
+    if changed {
+      self.focus_time = Some(now);
+      self.fire_input_change(id, text);
+    }
+    changed
+  }
+
+  fn undo_text(&mut self, id: WidgetId, now: Instant) {
+    let result = {
+      let state = self.state_mut(id);
+      if let Some(prev) = state.undo_stack.pop() {
+        let current = std::mem::replace(&mut state.text, prev);
+        state.redo_stack.push(current);
+        state.cursor = state.text.len();
+        state.selection_anchor = None;
+        Some(state.text.clone())
+      } else {
+        None
+      }
+    };
+    if let Some(text) = result {
+      self.focus_time = Some(now);
+      self.fire_input_change(id, text);
+    }
+  }
+
+  fn redo_text(&mut self, id: WidgetId, now: Instant) {
+    let result = {
+      let state = self.state_mut(id);
+      if let Some(next) = state.redo_stack.pop() {
+        let current = std::mem::replace(&mut state.text, next);
+        state.undo_stack.push(current);
+        state.cursor = state.text.len();
+        state.selection_anchor = None;
+        Some(state.text.clone())
+      } else {
+        None
+      }
+    };
+    if let Some(text) = result {
+      self.focus_time = Some(now);
+      self.fire_input_change(id, text);
     }
   }
 
@@ -2025,29 +3062,23 @@ impl Ui {
     let Some(id) = self.focused else {
       return;
     };
-    if !self
-      .node(id)
-      .is_some_and(|n| matches!(n.kind, WidgetKind::TextInput { .. }))
-    {
+    if !self.node(id).is_some_and(|n| {
+      matches!(
+        n.kind,
+        WidgetKind::TextInput { .. } | WidgetKind::TextArea { .. }
+      )
+    }) {
       return;
     }
-    {
-      let state = self.state_mut(id);
-      state.text.insert_str(state.cursor, text);
-      state.cursor += text.len();
-    }
-    self.focus_time = Some(Instant::now());
-    let value = self
-      .states
-      .get(&id)
-      .map(|s| s.text.clone())
-      .unwrap_or_default();
-    self.fire_input_change(id, value);
+    let now = self.now.unwrap_or_else(Instant::now);
+    self.edit_text(id, None, text, None, now);
   }
 
   fn fire_input_change(&mut self, id: WidgetId, value: String) {
     let change = self.node(id).and_then(|n| match &n.kind {
-      WidgetKind::TextInput { on_change, .. } => on_change.clone(),
+      WidgetKind::TextInput { on_change, .. } | WidgetKind::TextArea { on_change, .. } => {
+        on_change.clone()
+      }
       _ => None,
     });
     if let Some(cb) = change {
@@ -2069,7 +3100,11 @@ impl Ui {
       }
     }
     let mut out = Vec::new();
-    walk(&self.root, &mut out);
+    if let Some(modal) = &self.modal {
+      walk(std::slice::from_ref(&modal.panel), &mut out);
+    } else {
+      walk(&self.root, &mut out);
+    }
     out
   }
 
@@ -2120,15 +3155,6 @@ impl Ui {
     };
     let thumb_top = track_top + (track_h - thumb_h) * frac;
     Some((thumb_top, thumb_h, track_top))
-  }
-
-  fn input_scroll_x(&self, node: &Node, state: &NodeState, font_px: f32) -> f32 {
-    let scale = self.scale as f32;
-    let mut fonts = self.fonts.lock().unwrap();
-    let prefix = &state.text[..state.cursor.min(state.text.len())];
-    let cursor_x = fonts.line_width(None, prefix, font_px) / scale;
-    let visible = (node.layout.rect.width - 24.0).max(1.0);
-    (cursor_x - visible + 6.0).max(0.0)
   }
 
   // ---------------------------------------------------------------------
@@ -2334,6 +3360,13 @@ impl Ui {
       } else if !state.dropdown_open && state.open_t > 0.0 {
         state.open_t = 0.0;
       }
+      let toggle_target = if state.checked { 1.0 } else { 0.0 };
+      if (state.toggle_t - toggle_target).abs() > 0.01 {
+        state.toggle_t += (toggle_target - state.toggle_t) * rate;
+        animating = true;
+      } else {
+        state.toggle_t = toggle_target;
+      }
     }
     // Declarative entrance animations.
     {
@@ -2369,6 +3402,14 @@ impl Ui {
         state.anim_started = Some(t);
         animating = true;
       }
+      if self.root.iter().any(node_has_spinner)
+        || self
+          .modal
+          .as_ref()
+          .is_some_and(|modal| node_has_spinner(&modal.panel))
+      {
+        animating = true;
+      }
     }
 
     // 3. Recompute hovered node if layout may have changed or pointer events
@@ -2398,9 +3439,12 @@ impl Ui {
     }
     // Text input caret blink deadline.
     if let Some(focused) = self.focused {
-      let is_input = self
-        .node(focused)
-        .is_some_and(|n| matches!(n.kind, WidgetKind::TextInput { .. }));
+      let is_input = self.node(focused).is_some_and(|n| {
+        matches!(
+          n.kind,
+          WidgetKind::TextInput { .. } | WidgetKind::TextArea { .. }
+        )
+      });
       if is_input {
         let base = self.focus_time.unwrap_or(now);
         let elapsed = now.saturating_duration_since(base).as_millis() as u64;
@@ -2462,6 +3506,39 @@ impl Ui {
     self.animations_running
   }
 
+  /// Whether the pointer is hovering a control that uses the hand cursor.
+  pub fn wants_pointer_cursor(&self) -> bool {
+    let clickable = |node: &Node| {
+      matches!(
+        node.kind,
+        WidgetKind::Button { enabled: true, .. }
+          | WidgetKind::Checkbox { .. }
+          | WidgetKind::Radio { .. }
+          | WidgetKind::Dropdown { .. }
+          | WidgetKind::Switch { .. }
+          | WidgetKind::Tabs { .. }
+          | WidgetKind::Collapsible { .. }
+          | WidgetKind::Slider { .. }
+      )
+    };
+    if let Some(modal) = &self.modal {
+      let Some((x, y)) = self.pointer else {
+        return false;
+      };
+      if !modal.rect.contains(x, y) {
+        return true;
+      }
+      return self
+        .hit_test_interactive(x, y)
+        .and_then(|id| self.node(id))
+        .is_some_and(clickable);
+    }
+    self
+      .hovered
+      .and_then(|id| self.node(id))
+      .is_some_and(clickable)
+  }
+
   /// Returns the caret visibility for a focused text input at `now`.
   pub(crate) fn caret_visible(&self, now: Instant) -> bool {
     let base = self.focus_time.unwrap_or(now);
@@ -2487,6 +3564,12 @@ fn collect_scroll_max(node: &Node) -> Vec<(WidgetId, f32)> {
 
 impl Ui {
   pub(crate) fn hit_test_interactive(&self, x: f32, y: f32) -> Option<WidgetId> {
+    if let Some(modal) = &self.modal {
+      if !modal.rect.contains(x, y) {
+        return None;
+      }
+      return hit_node_interactive(&modal.panel, x, y, None);
+    }
     let mut found = None;
     for node in self.root.iter().rev() {
       if let Some(id) = hit_node_interactive(node, x, y, None) {
@@ -2500,37 +3583,49 @@ impl Ui {
   /// Deepest node under the pointer that carries interaction, tooltip or
   /// context menu metadata.
   pub(crate) fn hit_test_any(&self, x: f32, y: f32) -> Option<WidgetId> {
-    fn walk(nodes: &[Node], x: f32, y: f32, clip: Option<Rect>) -> Option<WidgetId> {
-      for node in nodes.iter().rev() {
-        let rect = node.layout.rect;
-        let clip_rect = match clip {
-          Some(c) => c.intersection(rect),
-          None => rect,
-        };
-        if !rect.contains(x, y) {
-          continue;
-        }
-        let child_clip = if node.style.clip || matches!(node.kind, WidgetKind::Scroll { .. }) {
-          Some(match clip {
-            Some(c) => c.intersection(rect),
-            None => rect,
-          })
-        } else {
-          clip
-        };
-        if let Some(id) = walk(&node.children, x, y, child_clip) {
-          return Some(id);
-        }
-        if clip_rect.contains(x, y)
-          && (node.interactive || node.tooltip.is_some() || node.context_menu.is_some())
-        {
-          return Some(node.id);
-        }
+    if let Some(modal) = &self.modal {
+      if !modal.rect.contains(x, y) {
+        return Some(modal.node_id);
       }
-      None
+      return hit_node_any(&modal.panel, x, y, None);
     }
-    walk(&self.root, x, y, None)
+    for node in self.root.iter().rev() {
+      if let Some(id) = hit_node_any(node, x, y, None) {
+        return Some(id);
+      }
+    }
+    None
   }
+}
+
+fn hit_node_any(node: &Node, x: f32, y: f32, clip: Option<Rect>) -> Option<WidgetId> {
+  let rect = node.layout.rect;
+  if !rect.contains(x, y) {
+    return None;
+  }
+  let clip_rect = match clip {
+    Some(c) => c.intersection(rect),
+    None => rect,
+  };
+  let child_clip = if node.style.clip || matches!(node.kind, WidgetKind::Scroll { .. }) {
+    Some(match clip {
+      Some(c) => c.intersection(rect),
+      None => rect,
+    })
+  } else {
+    clip
+  };
+  for child in node.children.iter().rev() {
+    if let Some(id) = hit_node_any(child, x, y, child_clip) {
+      return Some(id);
+    }
+  }
+  if clip_rect.contains(x, y)
+    && (node.interactive || node.tooltip.is_some() || node.context_menu.is_some())
+  {
+    return Some(node.id);
+  }
+  None
 }
 
 fn hit_node_interactive(node: &Node, x: f32, y: f32, clip: Option<Rect>) -> Option<WidgetId> {
@@ -2557,4 +3652,245 @@ fn hit_node_interactive(node: &Node, x: f32, y: f32, clip: Option<Rect>) -> Opti
   } else {
     None
   }
+}
+
+// ---------------------------------------------------------------------
+// Text helpers and clipboard
+// ---------------------------------------------------------------------
+
+fn prev_char_boundary(text: &str, cursor: usize) -> usize {
+  let cursor = cursor.min(text.len());
+  if cursor == 0 {
+    return 0;
+  }
+  text[..cursor]
+    .char_indices()
+    .next_back()
+    .map(|(i, _)| i)
+    .unwrap_or(0)
+}
+
+fn next_char_boundary(text: &str, cursor: usize) -> usize {
+  let cursor = cursor.min(text.len());
+  if cursor >= text.len() {
+    return text.len();
+  }
+  let ch = text[cursor..].chars().next().unwrap();
+  cursor + ch.len_utf8()
+}
+
+fn is_word_char(ch: char) -> bool {
+  ch.is_alphanumeric() || ch == '_'
+}
+
+fn prev_word_boundary(text: &str, cursor: usize) -> usize {
+  let cursor = cursor.min(text.len());
+  let mut idx = cursor;
+  // skip whitespace backwards
+  while idx > 0 {
+    let prev = prev_char_boundary(text, idx);
+    let ch = text[prev..idx].chars().next().unwrap();
+    if ch.is_whitespace() {
+      idx = prev;
+    } else {
+      break;
+    }
+  }
+  if idx == 0 {
+    return 0;
+  }
+  let first = text[prev_char_boundary(text, idx)..idx]
+    .chars()
+    .next()
+    .unwrap();
+  if is_word_char(first) {
+    while idx > 0 {
+      let prev = prev_char_boundary(text, idx);
+      let ch = text[prev..idx].chars().next().unwrap();
+      if is_word_char(ch) {
+        idx = prev;
+      } else {
+        break;
+      }
+    }
+  }
+  idx
+}
+
+fn next_word_boundary(text: &str, cursor: usize) -> usize {
+  let len = text.len();
+  let mut idx = cursor.min(len);
+  while idx < len {
+    let ch = text[idx..].chars().next().unwrap();
+    if !ch.is_whitespace() {
+      break;
+    }
+    idx += ch.len_utf8();
+  }
+  if idx >= len {
+    return len;
+  }
+  let first = text[idx..].chars().next().unwrap();
+  if is_word_char(first) {
+    while idx < len {
+      let ch = text[idx..].chars().next().unwrap();
+      if is_word_char(ch) {
+        idx += ch.len_utf8();
+      } else {
+        break;
+      }
+    }
+  } else {
+    idx += first.len_utf8();
+  }
+  idx
+}
+
+fn word_bounds(text: &str, cursor: usize) -> (usize, usize) {
+  let cursor = cursor.min(text.len());
+  let probe = if cursor >= text.len() {
+    prev_char_boundary(text, cursor)
+  } else {
+    cursor
+  };
+  let ch = text[probe..].chars().next();
+  if ch.is_none_or(|c| c.is_whitespace()) {
+    // Select surrounding whitespace / single position.
+    let mut start = cursor;
+    if start > 0 {
+      let prev = prev_char_boundary(text, start);
+      let c = text[prev..start].chars().next().unwrap();
+      if c.is_whitespace() {
+        start = prev;
+      }
+    }
+    return (
+      start,
+      (start
+        + text[start..]
+          .chars()
+          .next()
+          .map(char::len_utf8)
+          .unwrap_or(0))
+      .min(text.len()),
+    );
+  }
+  let first = ch.unwrap();
+  let mut start = probe;
+  let mut end = probe + first.len_utf8();
+  if is_word_char(first) {
+    while start > 0 {
+      let prev = prev_char_boundary(text, start);
+      let c = text[prev..start].chars().next().unwrap();
+      if is_word_char(c) {
+        start = prev;
+      } else {
+        break;
+      }
+    }
+    while end < text.len() {
+      let c = text[end..].chars().next().unwrap();
+      if is_word_char(c) {
+        end += c.len_utf8();
+      } else {
+        break;
+      }
+    }
+  }
+  (start, end)
+}
+
+fn line_start(text: &str, cursor: usize) -> usize {
+  let cursor = cursor.min(text.len());
+  text[..cursor].rfind('\n').map(|i| i + 1).unwrap_or(0)
+}
+
+fn line_end(text: &str, cursor: usize) -> usize {
+  let cursor = cursor.min(text.len());
+  text[cursor..]
+    .find('\n')
+    .map(|i| cursor + i)
+    .unwrap_or(text.len())
+}
+
+/// Splits text into visual lines by explicit newlines, returning
+/// (start_byte_offset, line_text) pairs. Always contains at least one line.
+pub(crate) fn visual_lines(text: &str) -> Vec<(usize, &str)> {
+  let mut lines = Vec::new();
+  let mut start = 0usize;
+  loop {
+    match text[start..].find('\n') {
+      Some(offset) => {
+        let end = start + offset;
+        lines.push((start, &text[start..end]));
+        start = end + 1;
+      }
+      None => {
+        lines.push((start, &text[start..]));
+        break;
+      }
+    }
+  }
+  lines
+}
+
+fn input_scroll_for(
+  state: &NodeState,
+  fonts: &mut crate::font::FontStore,
+  font: Option<&str>,
+  font_px: f32,
+  scale: f32,
+  node: &Node,
+) -> f32 {
+  let prefix = &state.text[..state.cursor.min(state.text.len())];
+  let cursor_x = fonts.line_width(font, prefix, font_px) / scale;
+  let visible = (node.layout.rect.width - 24.0).max(1.0);
+  (cursor_x - visible + 6.0).max(0.0)
+}
+
+fn set_clipboard(text: &str) {
+  match arboard::Clipboard::new() {
+    Ok(mut clipboard) => {
+      if let Err(err) = clipboard.set_text(text.to_string()) {
+        log::debug!("tauri-ui: failed to write clipboard: {err}");
+      }
+    }
+    Err(err) => log::debug!("tauri-ui: clipboard unavailable: {err}"),
+  }
+}
+
+fn get_clipboard() -> Option<String> {
+  match arboard::Clipboard::new() {
+    Ok(mut clipboard) => clipboard.get_text().ok(),
+    Err(err) => {
+      log::debug!("tauri-ui: clipboard unavailable: {err}");
+      None
+    }
+  }
+}
+
+/// Computes the rectangles of tab headers inside a tabs widget.
+pub(crate) fn compute_tab_rects(
+  container: &Rect,
+  tabs: &[String],
+  font: Option<&str>,
+  fonts: &mut crate::font::FontStore,
+  font_px: f32,
+  scale: f32,
+) -> Vec<Rect> {
+  let mut rects = Vec::with_capacity(tabs.len());
+  let mut x = container.x;
+  for tab in tabs {
+    let w = fonts.line_width(font, tab, font_px) / scale + 24.0;
+    rects.push(Rect::new(x, container.y, w, container.height));
+    x += w + 4.0;
+  }
+  rects
+}
+
+fn node_has_spinner(node: &Node) -> bool {
+  if matches!(node.kind, WidgetKind::Spinner { .. }) {
+    return true;
+  }
+  node.children.iter().any(node_has_spinner)
 }

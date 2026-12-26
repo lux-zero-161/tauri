@@ -14,10 +14,12 @@ The example demonstrates:
 
 * `app.window("main", ...)` and window titles;
 * columns, rows, panels, grids, scroll containers, separators, spacers and image/icon widgets;
-* buttons (all variants), text inputs, checkboxes, radio groups, dropdowns, tooltips, context
-  menus and entrance animations;
+* buttons (all variants), text inputs (selection, clipboard, undo/redo), password inputs,
+  multi-line text areas, checkboxes, animated switches, sliders, progress bars, radio
+  groups, dropdowns, tabs, collapsible sections, modal dialogs, spinners, tooltips,
+  context menus, images and icons;
 * `#[tauri::command]` functions, managed state (`Mutex<AppState>`) and `generate_handler!`;
-* rebuilding the UI from callbacks via `window.ui(...)`;
+* rebuilding the UI from callbacks via `window.ui(...)`, including opening/closing a modal;
 * theme switching at runtime;
 * an optional second window (`NATIVE_UI_MULTI=1`).
 
