@@ -695,7 +695,7 @@ impl<R: Runtime> WebviewManager<R> {
         .webview_created(webview_);
     });
 
-    #[cfg(all(target_os = "ios", feature = "wry"))]
+    #[cfg(all(target_os = "ios", feature = "opengl"))]
     {
       webview
         .with_webview(|w| {

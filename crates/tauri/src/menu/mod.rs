@@ -52,7 +52,7 @@ macro_rules! gen_wrappers {
     ),*
   ) => {
     $(
-      #[tauri_macros::default_runtime(crate::Wry, wry)]
+      #[tauri_macros::default_runtime(crate::OpenGl, opengl)]
       pub(crate) struct $inner<R: $crate::Runtime> {
         // This [`ManuallyDrop`] is used to [`ManuallyDrop::take`] in [`Self::drop`] to drop it on main thread
         inner: ManuallyDrop<::muda::$type>,
@@ -762,9 +762,9 @@ pub(crate) mod sealed {
 
   /// Seals [`IsMenuItem`](super::IsMenuItem) for each runtime.
   ///
-  /// [`IsMenuItemBase`] isn't generic, so it can't do this alone. `MenuItem<Wry>` already
+  /// [`IsMenuItemBase`] isn't generic, so it can't do this alone. `MenuItem<OpenGl>` already
   /// implements it, and the orphan rule lets a crate with its own runtime write
-  /// `impl IsMenuItem<TheirRuntime> for MenuItem<Wry>`. That impl also needs this trait, and
+  /// `impl IsMenuItem<TheirRuntime> for MenuItem<OpenGl>`. That impl also needs this trait, and
   /// only `tauri` can name it.
   ///
   /// Implement it for exactly the types and runtimes that implement `IsMenuItem<R>`. A missing

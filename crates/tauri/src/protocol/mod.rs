@@ -39,7 +39,7 @@ pub(crate) fn origin(scheme: &str, use_https: bool) -> String {
   }
 }
 
-/// Rewrites a `tauri://localhost` URL to the custom app origin, matching the URL wry loads.
+/// Rewrites a `tauri://localhost` URL to the custom app origin, matching the URL OpenGl loads.
 pub(crate) fn with_custom_app_origin(url: Url, custom_app_origin: &Url) -> Url {
   if url.scheme() != "tauri" || !url.authority().eq_ignore_ascii_case("localhost") {
     return url;

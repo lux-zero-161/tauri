@@ -54,6 +54,7 @@ tauri-runtime = { workspace = true }
 tauri-macros = { workspace = true }
 tauri-utils = { workspace = true, features = ["resources"] }
 tauri-runtime-opengl = { workspace = true, optional = true }
+tauri-ui = { workspace = true }
 getrandom = "0.3"
 serde_repr = "0.1"
 http = "1"
@@ -87,9 +88,6 @@ tray-icon = { version = "0.27", default-features = false, features = [
   "libappindicator",
 ], optional = true }
 
-# linux
-[target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))'.dependencies]
-gtk = { version = "0.19", features = ["v3_24"] }
 
 # darwin
 [target.'cfg(target_vendor = "apple")'.dependencies]

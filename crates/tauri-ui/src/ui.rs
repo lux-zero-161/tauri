@@ -5,7 +5,7 @@
 //! Builder, interaction state and input handling of the native UI.
 
 use std::{
-  collections::{hash_map::DefaultHasher, HashMap},
+  collections::{HashMap, hash_map::DefaultHasher},
   hash::{Hash, Hasher},
   sync::{Arc, Mutex},
   time::{Duration, Instant},
@@ -17,8 +17,8 @@ use crate::{
   geometry::{AlignItems, FlexDirection, FontWeight, JustifyContent, Padding, Rect, TextAlign},
   theme::Theme,
   widget::{
-    Action, AnimationSpec, BoolAction, ButtonKind, ContainerStyle, ContextMenuItem,
-    Icon, ImageSource, IndexAction, Node, StringAction, WidgetId, WidgetKind,
+    Action, AnimationSpec, BoolAction, ButtonKind, ContainerStyle, ContextMenuItem, Icon,
+    ImageSource, IndexAction, Node, StringAction, WidgetId, WidgetKind,
   },
 };
 
@@ -502,7 +502,11 @@ impl Ui {
   pub fn set_viewport(&mut self, width: u32, height: u32, scale: f64) {
     let width = width.max(1);
     let height = height.max(1);
-    let scale = if scale.is_finite() && scale > 0.1 { scale } else { 1.0 };
+    let scale = if scale.is_finite() && scale > 0.1 {
+      scale
+    } else {
+      1.0
+    };
     if self.viewport != (width, height) || (self.scale - scale).abs() > f64::EPSILON {
       self.viewport = (width, height);
       self.scale = scale;
@@ -689,33 +693,39 @@ impl Ui {
   }
 
   /// Adds a vertical flex container.
-  pub fn column(&mut self, f: impl FnOnce(&mut Ui)) {
-    self.column_with(ContainerStyle::default(), f);
+  pub fn column(&mut self, f: impl FnOnce(&mut Ui)) -> Response<'_> {
+    self.column_with(ContainerStyle::default(), f)
   }
 
   /// Adds a vertical flex container with custom style.
-  pub fn column_with(&mut self, mut style: ContainerStyle, f: impl FnOnce(&mut Ui)) {
+  pub fn column_with(
+    &mut self,
+    mut style: ContainerStyle,
+    f: impl FnOnce(&mut Ui),
+  ) -> Response<'_> {
     style.direction = FlexDirection::Column;
     let id = self.next_id();
     let children = self.scope_children(id, f);
     self.container_node(id, None, WidgetKind::Column, style, children);
+    Response { ui: self, id }
   }
 
   /// Adds a horizontal flex container.
-  pub fn row(&mut self, f: impl FnOnce(&mut Ui)) {
-    self.row_with(ContainerStyle::default(), f);
+  pub fn row(&mut self, f: impl FnOnce(&mut Ui)) -> Response<'_> {
+    self.row_with(ContainerStyle::default(), f)
   }
 
   /// Adds a horizontal flex container with custom style.
-  pub fn row_with(&mut self, mut style: ContainerStyle, f: impl FnOnce(&mut Ui)) {
+  pub fn row_with(&mut self, mut style: ContainerStyle, f: impl FnOnce(&mut Ui)) -> Response<'_> {
     style.direction = FlexDirection::Row;
     let id = self.next_id();
     let children = self.scope_children(id, f);
     self.container_node(id, None, WidgetKind::Column, style, children);
+    Response { ui: self, id }
   }
 
   /// Adds a card-like panel with surface background, border, padding and shadow.
-  pub fn panel(&mut self, f: impl FnOnce(&mut Ui)) {
+  pub fn panel(&mut self, f: impl FnOnce(&mut Ui)) -> Response<'_> {
     let theme = self.theme.clone();
     let style = ContainerStyle::default()
       .padding(16.0)
@@ -723,27 +733,34 @@ impl Ui {
       .background(theme.surface)
       .border(1.0, theme.border)
       .shadow(true);
-    self.panel_with(style, f);
+    self.panel_with(style, f)
   }
 
   /// Adds a panel with custom style.
-  pub fn panel_with(&mut self, style: ContainerStyle, f: impl FnOnce(&mut Ui)) {
+  pub fn panel_with(&mut self, style: ContainerStyle, f: impl FnOnce(&mut Ui)) -> Response<'_> {
     let id = self.next_id();
     let children = self.scope_children(id, f);
     self.container_node(id, None, WidgetKind::Panel, style, children);
+    Response { ui: self, id }
   }
 
   /// Adds a grid container with a fixed number of columns.
-  pub fn grid(&mut self, columns: usize, f: impl FnOnce(&mut Ui)) {
-    self.grid_with(columns, ContainerStyle::default(), f);
+  pub fn grid(&mut self, columns: usize, f: impl FnOnce(&mut Ui)) -> Response<'_> {
+    self.grid_with(columns, ContainerStyle::default(), f)
   }
 
   /// Adds a grid container with custom style.
-  pub fn grid_with(&mut self, columns: usize, style: ContainerStyle, f: impl FnOnce(&mut Ui)) {
+  pub fn grid_with(
+    &mut self,
+    columns: usize,
+    style: ContainerStyle,
+    f: impl FnOnce(&mut Ui),
+  ) -> Response<'_> {
     let columns = columns.max(1);
     let id = self.next_id();
     let children = self.scope_children(id, f);
     self.container_node(id, None, WidgetKind::Grid { columns }, style, children);
+    Response { ui: self, id }
   }
 
   /// Adds a vertically scrollable container.
@@ -782,11 +799,7 @@ impl Ui {
   /// Adds empty space of the given logical size.
   pub fn spacer(&mut self, width: f32, height: f32) {
     let id = self.next_id();
-    let mut node = Node::new(
-      id,
-      WidgetKind::Spacer { width, height },
-      Default::default(),
-    );
+    let mut node = Node::new(id, WidgetKind::Spacer { width, height }, Default::default());
     node.style.width = Some(width);
     node.style.height = Some(height);
     self.push_node(node);
@@ -822,7 +835,14 @@ impl Ui {
   /// Adds a small muted caption.
   pub fn caption(&mut self, text: impl Into<String>) -> Response<'_> {
     let muted = self.theme.text_muted;
-    self.label_styled(text, 13.0, FontWeight::Regular, Some(muted), TextAlign::Left, true)
+    self.label_styled(
+      text,
+      13.0,
+      FontWeight::Regular,
+      Some(muted),
+      TextAlign::Left,
+      true,
+    )
   }
 
   /// Adds a label with explicit typography.
@@ -857,7 +877,11 @@ impl Ui {
   }
 
   /// Adds a primary button.
-  pub fn button(&mut self, label: impl Into<String>, on_click: impl FnMut() + Send + 'static) -> Response<'_> {
+  pub fn button(
+    &mut self,
+    label: impl Into<String>,
+    on_click: impl FnMut() + Send + 'static,
+  ) -> Response<'_> {
     self.button_with(label, ButtonKind::Primary, true, on_click)
   }
 
@@ -1017,17 +1041,16 @@ impl Ui {
     let bound = BoundValue::Bool(selected);
     let mut newly_selected = selected;
     {
-      let state_sel = self
-        .states
-        .get(&wid)
-        .and_then(|s| match &s.bound {
-          Some(BoundValue::Bool(b)) => Some(*b),
-          _ => None,
-        });
+      let state_sel = self.states.get(&wid).and_then(|s| match &s.bound {
+        Some(BoundValue::Bool(b)) => Some(*b),
+        _ => None,
+      });
       let current = self.radio_groups.get(group).map(|s| s.as_str()) == Some(node_key.as_str());
       if state_sel != Some(selected) {
         if selected {
-          self.radio_groups.insert(group.to_string(), node_key.clone());
+          self
+            .radio_groups
+            .insert(group.to_string(), node_key.clone());
           newly_selected = true;
         } else if current {
           self.radio_groups.remove(group);
@@ -1097,13 +1120,7 @@ impl Ui {
   }
 
   /// Adds an image widget with a fixed logical size.
-  pub fn image(
-    &mut self,
-    id: &str,
-    source: ImageSource,
-    width: f32,
-    height: f32,
-  ) -> Response<'_> {
+  pub fn image(&mut self, id: &str, source: ImageSource, width: f32, height: f32) -> Response<'_> {
     let wid = self.named_id(id);
     self.register_explicit_key(id, wid);
     let node = Node::new(
@@ -1403,9 +1420,11 @@ impl Ui {
       return;
     }
     let track_h = (node.layout.rect.height - 8.0).max(1.0);
-    let thumb_h = (track_h * (node.layout.rect.height / node.layout.content_height)).clamp(24.0, track_h);
+    let thumb_h =
+      (track_h * (node.layout.rect.height / node.layout.content_height)).clamp(24.0, track_h);
     let travel = (track_h - thumb_h).max(1.0);
-    let new_scroll = (start_scroll + (pointer_y - start_y) * max_scroll / travel).clamp(0.0, max_scroll);
+    let new_scroll =
+      (start_scroll + (pointer_y - start_y) * max_scroll / travel).clamp(0.0, max_scroll);
     let state = self.state_mut(id);
     state.scroll = new_scroll;
     state.scroll_target = new_scroll;
@@ -1511,7 +1530,8 @@ impl Ui {
         .position(|(i, rect)| menu.items[i].enabled && rect.contains(px, py))
       {
         let action = menu.items[idx].action.clone();
-        self.pending_actions
+        self
+          .pending_actions
           .push(Box::new(move || (action.lock().unwrap())()));
       }
       self.menu_overlay = None;
@@ -1534,15 +1554,16 @@ impl Ui {
           state.index = idx;
           state.dropdown_open = false;
           state.hovered_option = None;
-          let on_change = self
-            .node(node_id)
-            .and_then(|n| match &n.kind {
-              WidgetKind::Dropdown { on_change, .. } => on_change.clone(),
-              _ => None,
-            });
+          let on_change = self.node(node_id).and_then(|n| match &n.kind {
+            WidgetKind::Dropdown { on_change, .. } => on_change.clone(),
+            _ => None,
+          });
           on_change
         };
-        self.states.get_mut(&node_id).map(|s| s.dropdown_open = false);
+        self
+          .states
+          .get_mut(&node_id)
+          .map(|s| s.dropdown_open = false);
         if let Some(cb) = change {
           self
             .pending_actions
@@ -1658,15 +1679,21 @@ impl Ui {
       Radio(String, String, Option<BoolAction>),
     }
     let release = match self.node(id).map(|n| (&n.kind, n.key.clone())) {
-      Some((WidgetKind::Button { enabled, on_click, .. }, _)) => {
-        ReleaseAction::Button(*enabled, on_click.clone())
-      }
+      Some((
+        WidgetKind::Button {
+          enabled, on_click, ..
+        },
+        _,
+      )) => ReleaseAction::Button(*enabled, on_click.clone()),
       Some((WidgetKind::Checkbox { on_change, .. }, _)) => {
         ReleaseAction::Checkbox(on_change.clone())
       }
-      Some((WidgetKind::Radio { group, on_change, .. }, key)) => {
-        ReleaseAction::Radio(group.clone(), key.unwrap_or_default(), on_change.clone())
-      }
+      Some((
+        WidgetKind::Radio {
+          group, on_change, ..
+        },
+        key,
+      )) => ReleaseAction::Radio(group.clone(), key.unwrap_or_default(), on_change.clone()),
       _ => ReleaseAction::None,
     };
     let action: Option<Box<dyn FnOnce() + Send>> = match release {
@@ -1757,12 +1784,17 @@ impl Ui {
         let current = overlay.hovered.unwrap_or(0) as isize;
         match key {
           Key::Down => overlay.hovered = Some(((current + 1).rem_euclid(count as isize)) as usize),
-          Key::Up => overlay.hovered = Some(((current - 1 + count as isize).rem_euclid(count as isize)) as usize),
+          Key::Up => {
+            overlay.hovered =
+              Some(((current - 1 + count as isize).rem_euclid(count as isize)) as usize)
+          }
           Key::Enter | Key::Space => {
             if let Some(idx) = overlay.hovered {
               if overlay.items[idx].enabled {
                 let action = overlay.items[idx].action.clone();
-                self.pending_actions.push(Box::new(move || (action.lock().unwrap())()));
+                self
+                  .pending_actions
+                  .push(Box::new(move || (action.lock().unwrap())()));
               }
             }
             self.menu_overlay = None;
@@ -1909,7 +1941,9 @@ impl Ui {
             _ => None,
           });
           if let Some(cb) = submit {
-            self.pending_actions.push(Box::new(move || (cb.lock().unwrap())()));
+            self
+              .pending_actions
+              .push(Box::new(move || (cb.lock().unwrap())()));
           }
         }
         _ => {}
@@ -1939,7 +1973,9 @@ impl Ui {
               _ => None,
             });
             if let Some(cb) = action {
-              self.pending_actions.push(Box::new(move || (cb.lock().unwrap())()));
+              self
+                .pending_actions
+                .push(Box::new(move || (cb.lock().unwrap())()));
             }
           }
           Some(4) => {
@@ -1960,15 +1996,21 @@ impl Ui {
           }
           Some(5) => {
             let info = self.node(id).and_then(|n| match &n.kind {
-              WidgetKind::Radio { group, on_change, .. } => {
-                Some((group.clone(), n.key.clone().unwrap_or_default(), on_change.clone()))
-              }
+              WidgetKind::Radio {
+                group, on_change, ..
+              } => Some((
+                group.clone(),
+                n.key.clone().unwrap_or_default(),
+                on_change.clone(),
+              )),
               _ => None,
             });
             if let Some((group, key, cb)) = info {
               self.radio_groups.insert(group, key);
               if let Some(cb) = cb {
-                self.pending_actions.push(Box::new(move || (cb.lock().unwrap())(true)));
+                self
+                  .pending_actions
+                  .push(Box::new(move || (cb.lock().unwrap())(true)));
               }
             }
           }
@@ -1995,7 +2037,11 @@ impl Ui {
       state.cursor += text.len();
     }
     self.focus_time = Some(Instant::now());
-    let value = self.states.get(&id).map(|s| s.text.clone()).unwrap_or_default();
+    let value = self
+      .states
+      .get(&id)
+      .map(|s| s.text.clone())
+      .unwrap_or_default();
     self.fire_input_change(id, value);
   }
 
@@ -2032,7 +2078,10 @@ impl Ui {
     if ids.is_empty() {
       return;
     }
-    let next = match self.focused.and_then(|cur| ids.iter().position(|id| *id == cur)) {
+    let next = match self
+      .focused
+      .and_then(|cur| ids.iter().position(|id| *id == cur))
+    {
       Some(idx) => {
         if reverse {
           (idx + ids.len() - 1) % ids.len()
@@ -2121,9 +2170,8 @@ impl Ui {
               )
             })
             .collect::<Vec<_>>();
-          let hovered = pointer.and_then(|(px, py)| {
-            option_rects.iter().position(|r| r.contains(px, py))
-          });
+          let hovered =
+            pointer.and_then(|(px, py)| option_rects.iter().position(|r| r.contains(px, py)));
           if let Some(state) = self.states.get_mut(&id) {
             state.hovered_option = hovered;
           }
@@ -2335,9 +2383,7 @@ impl Ui {
     if animating {
       deadline = Some(now);
     } else if let Some((node_id, start)) = self.hover_start {
-      if self
-        .node(node_id)
-        .is_some_and(|n| n.tooltip.is_some())
+      if self.node(node_id).is_some_and(|n| n.tooltip.is_some())
         && self.tooltip_overlay.as_ref().map(|t| t.node_id) != Some(node_id)
       {
         let due = start + TOOLTIP_DELAY;
@@ -2380,11 +2426,7 @@ impl Ui {
   }
 
   fn sync_radio_states(&mut self) {
-    fn walk(
-      nodes: &[Node],
-      groups: &HashMap<String, String>,
-      out: &mut Vec<(WidgetId, bool)>,
-    ) {
+    fn walk(nodes: &[Node], groups: &HashMap<String, String>, out: &mut Vec<(WidgetId, bool)>) {
       for node in nodes {
         if let WidgetKind::Radio { group, .. } = &node.kind {
           let selected = node
@@ -2406,11 +2448,7 @@ impl Ui {
   }
 
   fn clamp_scroll_targets(&mut self) {
-    let maxes: Vec<(WidgetId, f32)> = self
-      .root
-      .iter()
-      .flat_map(collect_scroll_max)
-      .collect();
+    let maxes: Vec<(WidgetId, f32)> = self.root.iter().flat_map(collect_scroll_max).collect();
     for (id, max_scroll) in maxes {
       if let Some(state) = self.states.get_mut(&id) {
         state.scroll = state.scroll.clamp(0.0, max_scroll);

@@ -70,11 +70,7 @@ pub struct Theme {
 impl Theme {
   /// Returns the dark or light default theme.
   pub fn from_dark(dark: bool) -> Self {
-    if dark {
-      Self::dark()
-    } else {
-      Self::light()
-    }
+    if dark { Self::dark() } else { Self::light() }
   }
 
   /// Modern dark theme.

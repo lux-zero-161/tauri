@@ -9,13 +9,20 @@
 [![https://good-labs.github.io/greater-good-affirmation/assets/images/badge.svg](https://good-labs.github.io/greater-good-affirmation/assets/images/badge.svg)](https://good-labs.github.io/greater-good-affirmation)
 [![support](https://img.shields.io/badge/sponsor-Open%20Collective-blue.svg)](https://opencollective.com/tauri)
 
+> **Native OpenGL fork:** This repository is modified to render Tauri interfaces
+> natively through **OpenGL 3.3 Core** using winit + glutin + glow. The WebView
+> stack (wry/tao, WebView2, WebKitGTK, WKWebView, Chromium) has been removed and
+> replaced by the `tauri-ui` native widget/layout engine and the
+> `tauri-runtime-opengl` runtime. See [NATIVE_TAURI.md](./NATIVE_TAURI.md) for the
+> architecture, API, compatibility matrix, platform status and verification notes.
+
 ## Introduction
 
-Tauri is a framework for building tiny, blazingly fast binaries for all major operating systems. Developers can integrate any front-end framework that compiles to HTML, JS and CSS for building their user interface. The backend of the application is a rust-sourced binary with an API that the front-end can interact with.
+Tauri is a framework for building tiny, blazingly fast binaries for all major operating systems. In this fork the user interface is described in Rust with the `tauri::ui` widget API and rendered directly by the GPU through OpenGL instead of an HTML/CSS/JavaScript webview. The application backend remains Tauri's Rust framework (commands, state, events, plugins, configuration).
 
-The user interface in Tauri apps currently leverages [`tao`](https://docs.rs/tao) as a window handling library on macOS, Windows, Linux, Android and iOS. To render your application, Tauri uses [WRY](https://github.com/tauri-apps/wry), a library which provides a unified interface to the system webview, leveraging WKWebView on macOS & iOS, WebView2 on Windows, WebKitGTK on Linux and Android System WebView on Android.
+The upstream implementation uses [`tao`](https://docs.rs/tao) for window handling and [WRY](https://github.com/tauri-apps/wry) for rendering through the system webview. The native fork uses [`winit`](https://crates.io/crates/winit) for windowing and [`glutin`](https://crates.io/crates/glutin) with [`glow`](https://crates.io/crates/glow) for OpenGL 3.3 Core rendering; no browser engine is embedded.
 
-To learn more about the details of how all of these pieces fit together, please consult this [ARCHITECTURE.md](https://github.com/tauri-apps/tauri/blob/dev/ARCHITECTURE.md) document.
+To learn more about the details of how all of these pieces fit together, please consult [NATIVE_TAURI.md](./NATIVE_TAURI.md) and [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Getting Started
 

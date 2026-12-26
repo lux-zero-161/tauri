@@ -130,7 +130,7 @@ impl FontStore {
           0.3 * px
         } else {
           0.55 * px
-        }
+        };
       }
     };
     if let Some(v) = self.advances.get(&key(font_id)) {
@@ -323,7 +323,12 @@ mod tests {
   #[test]
   fn wraps_long_text() {
     let mut store = FontStore::new();
-    let lines = store.wrap_lines(None, "the quick brown fox jumps over the lazy dog", 16.0, 120.0);
+    let lines = store.wrap_lines(
+      None,
+      "the quick brown fox jumps over the lazy dog",
+      16.0,
+      120.0,
+    );
     assert!(lines.len() > 1);
     assert_eq!(
       store.wrap_lines(None, "a\nb", 16.0, 1000.0),

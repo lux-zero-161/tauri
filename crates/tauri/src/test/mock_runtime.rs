@@ -304,42 +304,6 @@ impl<T: UserEvent> RuntimeHandle<T> for MockRuntimeHandle {
     todo!()
   }
 
-  #[cfg(any(target_os = "macos", target_os = "ios"))]
-  fn fetch_data_store_identifiers<F: FnOnce(Vec<[u8; 16]>) + Send + 'static>(
-    &self,
-    cb: F,
-  ) -> Result<()> {
-    todo!()
-  }
-
-  #[cfg(any(target_os = "macos", target_os = "ios"))]
-  fn remove_data_store<F: FnOnce(Result<()>) + Send + 'static>(
-    &self,
-    uuid: [u8; 16],
-    cb: F,
-  ) -> Result<()> {
-    todo!()
-  }
-
-  #[cfg(any(target_os = "macos", target_os = "ios", windows))]
-  fn fetch_profile_identifiers<F: FnOnce(Vec<[u8; 16]>) + Send + 'static>(
-    &self,
-    data_directories: Vec<std::path::PathBuf>,
-    cb: F,
-  ) -> Result<()> {
-    todo!()
-  }
-
-  #[cfg(any(target_os = "macos", target_os = "ios", windows))]
-  fn remove_profile<F: FnOnce(Result<()>) + Send + 'static>(
-    &self,
-    data_directories: Vec<std::path::PathBuf>,
-    profile_identifier: [u8; 16],
-    cb: F,
-  ) -> Result<()> {
-    todo!()
-  }
-
   fn cursor_position(&self) -> Result<PhysicalPosition<f64>> {
     Ok(PhysicalPosition::new(0.0, 0.0))
   }
@@ -510,17 +474,6 @@ impl WindowBuilder for MockWindowBuilder {
 
   #[cfg(target_os = "macos")]
   fn parent(self, parent: *mut std::ffi::c_void) -> Self {
-    self
-  }
-
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-  ))]
-  fn transient_for(self, parent: &impl gtk::prelude::IsA<gtk::Window>) -> Self {
     self
   }
 
@@ -747,6 +700,18 @@ impl<T: UserEvent> WindowDispatch<T> for MockWindowDispatcher {
     self.context.next_window_event_id()
   }
 
+  fn set_ui(&self, _ui: tauri_ui::Ui) -> Result<()> {
+    Ok(())
+  }
+
+  fn with_ui<F: FnOnce(&mut tauri_ui::Ui) + Send + 'static>(&self, _f: F) -> Result<()> {
+    Ok(())
+  }
+
+  fn request_redraw(&self) -> Result<()> {
+    Ok(())
+  }
+
   fn scale_factor(&self) -> Result<f64> {
     Ok(1.0)
   }
@@ -844,10 +809,6 @@ impl<T: UserEvent> WindowDispatch<T> for MockWindowDispatcher {
     target_os = "netbsd",
     target_os = "openbsd"
   ))]
-  fn gtk_window(&self) -> Result<gtk::ApplicationWindow> {
-    unimplemented!()
-  }
-
   #[cfg(any(
     target_os = "linux",
     target_os = "dragonfly",
@@ -855,10 +816,6 @@ impl<T: UserEvent> WindowDispatch<T> for MockWindowDispatcher {
     target_os = "netbsd",
     target_os = "openbsd"
   ))]
-  fn default_vbox(&self) -> Result<gtk::Box> {
-    unimplemented!()
-  }
-
   #[cfg(target_os = "android")]
   fn activity_name(&self) -> Result<String> {
     unimplemented!()

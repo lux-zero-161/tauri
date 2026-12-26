@@ -13,23 +13,18 @@
 mod atlas;
 mod icons;
 
-use std::{
-  collections::HashMap,
-  time::Instant,
-};
+use std::{collections::HashMap, time::Instant};
 
 use glow::HasContext;
 
-use atlas::{Atlas, AtlasRegion};
 use crate::{
-  color::{lerp, Color},
+  color::{Color, lerp},
   font::FontStore,
   geometry::{FontWeight, Rect, TextAlign},
   ui::{NodeState, Ui},
-  widget::{
-    AnimationKind, ButtonKind, Icon, ImageSource, Node, WidgetId, WidgetKind,
-  },
+  widget::{AnimationKind, ButtonKind, Icon, ImageSource, Node, WidgetId, WidgetKind},
 };
+use atlas::{Atlas, AtlasRegion};
 
 const VERTEX_SHADER: &str = r#"#version 330 core
 layout(location = 0) in vec2 a_pos;
@@ -240,10 +235,26 @@ impl Framebuffer {
     unsafe {
       let texture = gl.create_texture()?;
       gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-      gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
-      gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
-      gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
-      gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+      gl.tex_parameter_i32(
+        glow::TEXTURE_2D,
+        glow::TEXTURE_MIN_FILTER,
+        glow::LINEAR as i32,
+      );
+      gl.tex_parameter_i32(
+        glow::TEXTURE_2D,
+        glow::TEXTURE_MAG_FILTER,
+        glow::LINEAR as i32,
+      );
+      gl.tex_parameter_i32(
+        glow::TEXTURE_2D,
+        glow::TEXTURE_WRAP_S,
+        glow::CLAMP_TO_EDGE as i32,
+      );
+      gl.tex_parameter_i32(
+        glow::TEXTURE_2D,
+        glow::TEXTURE_WRAP_T,
+        glow::CLAMP_TO_EDGE as i32,
+      );
       gl.tex_image_2d(
         glow::TEXTURE_2D,
         0,
@@ -393,7 +404,14 @@ impl Renderer {
       ];
       for (location, size, offset_floats) in layout {
         gl.enable_vertex_attrib_array(location);
-        gl.vertex_attrib_pointer_f32(location, size, glow::FLOAT, false, stride, offset_floats * float_size);
+        gl.vertex_attrib_pointer_f32(
+          location,
+          size,
+          glow::FLOAT,
+          false,
+          stride,
+          offset_floats * float_size,
+        );
       }
       gl.bind_vertex_array(None);
 
@@ -429,11 +447,7 @@ impl Renderer {
   }
 
   /// Reads back the current framebuffer as top-down RGBA8 pixels.
-  pub fn read_pixels(
-    gl: &glow::Context,
-    width: u32,
-    height: u32,
-  ) -> Result<Vec<u8>, String> {
+  pub fn read_pixels(gl: &glow::Context, width: u32, height: u32) -> Result<Vec<u8>, String> {
     let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
     unsafe {
       gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
@@ -540,7 +554,11 @@ impl Renderer {
       gl.clear_color(bg.r, bg.g, bg.b, bg.a);
       gl.clear(glow::COLOR_BUFFER_BIT);
       gl.use_program(Some(self.program));
-      gl.uniform_2_f32(self.uniform_viewport.as_ref(), self.viewport.0, self.viewport.1);
+      gl.uniform_2_f32(
+        self.uniform_viewport.as_ref(),
+        self.viewport.0,
+        self.viewport.1,
+      );
       gl.uniform_1_i32(self.uniform_tex.as_ref(), 0);
       gl.active_texture(glow::TEXTURE0);
       gl.bind_texture(glow::TEXTURE_2D, Some(self.atlas.texture));
@@ -603,7 +621,12 @@ impl Renderer {
     let params = [radius, border_width, mode, blur];
     let color_arr = color.to_array();
     let border_arr = border_color.to_array();
-    let positions = [(x0, y0, u0, v0), (x1, y0, u1, v0), (x1, y1, u1, v1), (x0, y1, u0, v1)];
+    let positions = [
+      (x0, y0, u0, v0),
+      (x1, y0, u1, v0),
+      (x1, y1, u1, v1),
+      (x0, y1, u0, v1),
+    ];
     for (px, py, u, v) in positions {
       self.vertices.push(Vertex {
         pos: [px, py],
@@ -614,7 +637,9 @@ impl Renderer {
         border: border_arr,
       });
     }
-    self.indices.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 3, base]);
+    self
+      .indices
+      .extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 3, base]);
   }
 
   fn flush(&mut self, gl: &glow::Context) {
@@ -730,7 +755,16 @@ impl Renderer {
 
   fn textured_rect(&mut self, rect: Rect, region: AtlasRegion, color: Color, radius_px: f32) {
     let uv = region.uv(self.atlas.size);
-    self.push_quad(rect, uv, color, radius_px, 0.0, Color::TRANSPARENT, 1.0, 0.0);
+    self.push_quad(
+      rect,
+      uv,
+      color,
+      radius_px,
+      0.0,
+      Color::TRANSPARENT,
+      1.0,
+      0.0,
+    );
   }
 
   // -------------------------------------------------------------------
@@ -840,8 +874,8 @@ impl Renderer {
     let mut scale = 1.0f32;
     if let (Some(spec), Some(state)) = (node.animation, state) {
       if let Some(start) = state.anim_started {
-        let elapsed = now.saturating_duration_since(start).as_secs_f32() * 1000.0
-          - spec.delay_ms as f32;
+        let elapsed =
+          now.saturating_duration_since(start).as_secs_f32() * 1000.0 - spec.delay_ms as f32;
         let t = (elapsed / spec.duration_ms.max(1) as f32).clamp(0.0, 1.0);
         let e = spec.easing.apply(t);
         match spec.kind {
@@ -935,10 +969,7 @@ impl Renderer {
             bg.fade(alpha),
             radius,
             style.border_width * s,
-            style
-              .border_color
-              .unwrap_or(theme.border)
-              .fade(alpha),
+            style.border_color.unwrap_or(theme.border).fade(alpha),
           );
         } else if style.border_width > 0.0 {
           self.rounded_rect(
@@ -946,10 +977,7 @@ impl Renderer {
             Color::TRANSPARENT.fade(alpha),
             radius,
             style.border_width * s,
-            style
-              .border_color
-              .unwrap_or(theme.border)
-              .fade(alpha),
+            style.border_color.unwrap_or(theme.border).fade(alpha),
           );
         }
         let clipped = style.clip;
@@ -973,10 +1001,7 @@ impl Renderer {
           bg.fade(alpha),
           radius,
           style.border_width.max(1.0) * s,
-          style
-            .border_color
-            .unwrap_or(theme.border)
-            .fade(alpha),
+          style.border_color.unwrap_or(theme.border).fade(alpha),
         );
         let clipped = style.clip;
         if clipped {
@@ -996,10 +1021,7 @@ impl Renderer {
             bg.fade(alpha),
             radius,
             style.border_width * s,
-            style
-              .border_color
-              .unwrap_or(theme.border)
-              .fade(alpha),
+            style.border_color.unwrap_or(theme.border).fade(alpha),
           );
         }
         self.push_clip(gl, rect);
@@ -1132,11 +1154,7 @@ impl Renderer {
         } else {
           0.0
         };
-        let border_color = if focused {
-          theme.focus_ring
-        } else {
-          border
-        };
+        let border_color = if focused { theme.focus_ring } else { border };
         if fill.a > 0.001 || border_w > 0.0 {
           self.rounded_rect(
             rect,
@@ -1184,7 +1202,13 @@ impl Renderer {
           theme.border.mix(theme.border_strong, hover)
         };
         let border_w = if focused { 2.0 * s } else { 1.0 * s };
-        self.rounded_rect(rect, bg.fade(alpha), radius, border_w, border_color.fade(alpha));
+        self.rounded_rect(
+          rect,
+          bg.fade(alpha),
+          radius,
+          border_w,
+          border_color.fade(alpha),
+        );
         if focused {
           self.rounded_rect(
             rect,
@@ -1240,8 +1264,19 @@ impl Renderer {
         }
         if focused && ui.caret_visible(self.now) {
           let caret_x = text_left - scroll_x + cursor_x_phys;
-          let caret = Rect::new(caret_x, rect.y + 9.0 * s, 1.6 * s, (rect.height - 18.0 * s).max(1.0));
-          self.rounded_rect(caret, theme.text.fade(alpha), 1.0 * s, 0.0, Color::TRANSPARENT);
+          let caret = Rect::new(
+            caret_x,
+            rect.y + 9.0 * s,
+            1.6 * s,
+            (rect.height - 18.0 * s).max(1.0),
+          );
+          self.rounded_rect(
+            caret,
+            theme.text.fade(alpha),
+            1.0 * s,
+            0.0,
+            Color::TRANSPARENT,
+          );
         }
         self.pop_clip(gl);
       }
@@ -1256,17 +1291,20 @@ impl Renderer {
         );
         let box_radius = 5.0 * s;
         let (bg, border) = if checked {
-          (
-            theme.accent.mix(theme.accent_hover, hover),
-            theme.accent,
-          )
+          (theme.accent.mix(theme.accent_hover, hover), theme.accent)
         } else {
           (
             theme.input_bg.mix(theme.surface_hover, hover),
             theme.border_strong,
           )
         };
-        self.rounded_rect(box_rect, bg.fade(alpha), box_radius, 1.5 * s, border.fade(alpha));
+        self.rounded_rect(
+          box_rect,
+          bg.fade(alpha),
+          box_radius,
+          1.5 * s,
+          border.fade(alpha),
+        );
         if focused {
           self.rounded_rect(
             box_rect,
@@ -1279,12 +1317,7 @@ impl Renderer {
         if checked {
           if let Some(region) = self.ensure_icon(gl, Icon::Check) {
             let icon_rect = box_rect.inset(crate::geometry::Padding::all(2.0 * s));
-            self.textured_rect(
-              icon_rect,
-              region,
-              theme.accent_text.fade(alpha),
-              0.0,
-            );
+            self.textured_rect(icon_rect, region, theme.accent_text.fade(alpha), 0.0);
           }
         }
         let px = FontStore::quantize_px(15.0 * s);
@@ -1307,12 +1340,7 @@ impl Renderer {
       WidgetKind::Radio { label, .. } => {
         let selected = state.map(|s| s.selected).unwrap_or(false);
         let size = 18.0 * s;
-        let circle_rect = Rect::new(
-          rect.x,
-          rect.y + (rect.height - size) * 0.5,
-          size,
-          size,
-        );
+        let circle_rect = Rect::new(rect.x, rect.y + (rect.height - size) * 0.5, size, size);
         let border = if selected {
           theme.accent.mix(theme.accent_hover, hover)
         } else {
@@ -1333,7 +1361,13 @@ impl Renderer {
             dot,
             dot,
           );
-          self.rounded_rect(dot_rect, theme.accent.fade(alpha), dot * 0.5, 0.0, Color::TRANSPARENT);
+          self.rounded_rect(
+            dot_rect,
+            theme.accent.fade(alpha),
+            dot * 0.5,
+            0.0,
+            Color::TRANSPARENT,
+          );
         }
         if focused {
           self.rounded_rect(
@@ -1482,7 +1516,9 @@ impl Renderer {
             "tauri-ui: image {width}x{height} exceeds the atlas size ({}); skipping",
             self.atlas.size
           );
-          self.image_cache.insert(id, CachedImage { key, region: None });
+          self
+            .image_cache
+            .insert(id, CachedImage { key, region: None });
           return None;
         }
         match self.atlas.alloc(width, height) {
@@ -1500,14 +1536,18 @@ impl Renderer {
           }
           None => {
             log::warn!("tauri-ui: texture atlas is full; cannot upload image");
-            self.image_cache.insert(id, CachedImage { key, region: None });
+            self
+              .image_cache
+              .insert(id, CachedImage { key, region: None });
             None
           }
         }
       }
       Err(err) => {
         log::warn!("tauri-ui: failed to decode image: {err}");
-        self.image_cache.insert(id, CachedImage { key, region: None });
+        self
+          .image_cache
+          .insert(id, CachedImage { key, region: None });
         None
       }
     };
@@ -1620,7 +1660,7 @@ impl Renderer {
         let color = if item.enabled {
           theme.text
         } else {
-            theme.text_disabled
+          theme.text_disabled
         };
         let baseline = item_phys.y + (item_phys.height - line_h) * 0.5 + ascent;
         self.draw_text(
@@ -1667,5 +1707,3 @@ impl Renderer {
     }
   }
 }
-
-

@@ -15,7 +15,7 @@ pub fn items(frontend_dir: Option<&PathBuf>, tauri_dir: Option<&Path>) -> Vec<Se
   if tauri_dir.is_some() || frontend_dir.is_some() {
     if let Some(tauri_dir) = tauri_dir {
       let (manifest, lock) = cargo_manifest_and_lock(tauri_dir);
-      for dep in ["tauri", "tauri-build", "wry", "tao"] {
+      for dep in ["tauri", "tauri-build", "tauri-runtime-opengl", "tauri-ui"] {
         let crate_version = crate_version(tauri_dir, manifest.as_ref(), lock.as_ref(), dep);
         let item = rust_section_item(dep, crate_version);
         items.push(item);

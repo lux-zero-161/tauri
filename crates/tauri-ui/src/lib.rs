@@ -24,9 +24,7 @@ pub use geometry::{
 };
 pub use render::{Framebuffer, Renderer, RendererOptions, RendererStats};
 pub use theme::Theme;
-pub use ui::{
-  Key, Modifiers, PointerButton, PrepareResult, Response, Ui, UiInput,
-};
+pub use ui::{Key, Modifiers, PointerButton, PrepareResult, Response, Ui, UiInput};
 pub use widget::{
   AnimationKind, AnimationSpec, ButtonKind, ContainerStyle, ContextMenuItem, Icon, ImageSource,
   WidgetId,

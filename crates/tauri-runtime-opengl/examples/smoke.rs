@@ -8,8 +8,8 @@
 use std::time::Duration;
 
 use tauri_runtime::{
-  window::{PendingWindow, WindowBuilder},
   RunEvent, Runtime, RuntimeHandle, WindowDispatch,
+  window::{PendingWindow, WindowBuilder},
 };
 use tauri_runtime_opengl::{OpenGl, WindowBuilderWrapper};
 use tauri_ui::ContainerStyle;
@@ -18,7 +18,8 @@ use tauri_ui::ContainerStyle;
 struct SmokeEvent;
 
 fn main() {
-  let runtime: OpenGl<SmokeEvent> = OpenGl::new(Default::default()).expect("failed to create runtime");
+  let runtime: OpenGl<SmokeEvent> =
+    OpenGl::new(Default::default()).expect("failed to create runtime");
   let handle = runtime.handle();
   let exit_handle = handle.clone();
 
@@ -35,26 +36,23 @@ fn main() {
       window
         .dispatcher
         .with_ui(|ui| {
-          ui.column_with(
-            ContainerStyle::new().padding(24.0).gap(12.0),
-            |ui| {
-              ui.heading("Native OpenGL UI");
-              ui.text("This interface is rendered directly by OpenGL 3.3, without a webview.");
-              ui.row(|ui| {
-                ui.button("Primary", || println!("[smoke] primary clicked"));
-                ui.button_secondary("Secondary", || println!("[smoke] secondary clicked"));
-              });
-              ui.checkbox("check", "Checkbox", true, |value| {
-                println!("[smoke] checkbox -> {value}");
-              });
-              ui.text_input("name", "Tauri", "Your name", |value| {
-                println!("[smoke] text input -> {value}");
-              });
-              ui.dropdown("choice", &["One", "Two", "Three"], 0, |index| {
-                println!("[smoke] dropdown -> {index}");
-              });
-            },
-          );
+          ui.column_with(ContainerStyle::new().padding(24.0).gap(12.0), |ui| {
+            ui.heading("Native OpenGL UI");
+            ui.text("This interface is rendered directly by OpenGL 3.3, without a webview.");
+            ui.row(|ui| {
+              ui.button("Primary", || println!("[smoke] primary clicked"));
+              ui.button_secondary("Secondary", || println!("[smoke] secondary clicked"));
+            });
+            ui.checkbox("check", "Checkbox", true, |value| {
+              println!("[smoke] checkbox -> {value}");
+            });
+            ui.text_input("name", "Tauri", "Your name", |value| {
+              println!("[smoke] text input -> {value}");
+            });
+            ui.dropdown("choice", &["One", "Two", "Three"], 0, |index| {
+              println!("[smoke] dropdown -> {index}");
+            });
+          });
         })
         .expect("with_ui failed");
       println!("[smoke] window created, rendering");

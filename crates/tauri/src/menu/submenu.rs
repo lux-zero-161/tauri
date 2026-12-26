@@ -36,7 +36,7 @@ impl<R: Runtime> ContextMenuBase for Submenu<R> {
     window: crate::Window<T>,
     position: Option<P>,
   ) -> crate::Result<()> {
-    let position = position.map(Into::into);
+    let position: Option<crate::Position> = position.map(Into::into);
     self.with_inner_blocking(move |inner| {
       #[cfg(target_os = "macos")]
       if let Ok(view) = window.ns_view() {
@@ -52,8 +52,11 @@ impl<R: Runtime> ContextMenuBase for Submenu<R> {
         target_os = "netbsd",
         target_os = "openbsd"
       ))]
-      if let Ok(w) = window.gtk_window() {
-        inner.show_context_menu_for_gtk_window(w.as_ref(), position);
+      {
+        let _ = (window, position);
+        log::debug!(
+          "native OS context menus are not attached to winit windows on this platform; use native UI context menus instead"
+        );
       }
 
       #[cfg(windows)]

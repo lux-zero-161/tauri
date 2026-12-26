@@ -90,9 +90,12 @@ impl<R: Runtime> MenuManager<R> {
           target_os = "netbsd",
           target_os = "openbsd"
         ))]
-        let _ = menu
-          .inner()
-          .init_for_gtk_window(raw.gtk_window, raw.default_vbox);
+        {
+          let _ = &raw;
+          log::debug!(
+            "native window menus are not attached to winit windows on this platform; use in-window native UI menus instead"
+          );
+        }
       })
     }
   }

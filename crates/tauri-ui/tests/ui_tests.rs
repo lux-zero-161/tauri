@@ -4,8 +4,8 @@
 
 use std::{
   sync::{
-    atomic::{AtomicUsize, Ordering},
     Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
   },
   time::{Duration, Instant},
 };
@@ -48,17 +48,14 @@ fn column_and_row_layout() {
   let mut ui = Ui::new();
   ui.set_viewport(800, 600, 1.0);
   ui.apply(|ui| {
-    ui.column_with(
-      ContainerStyle::new().padding(20.0).gap(10.0),
-      |ui| {
-        ui.text("Hello");
-        ui.button("Click", || {});
-        ui.row(|ui| {
-          ui.button_secondary("A", || {});
-          ui.button_secondary("B", || {});
-        });
-      },
-    );
+    ui.column_with(ContainerStyle::new().padding(20.0).gap(10.0), |ui| {
+      ui.text("Hello");
+      ui.button("Click", || {});
+      ui.row(|ui| {
+        ui.button_secondary("A", || {});
+        ui.button_secondary("B", || {});
+      });
+    });
   });
   ui.prepare(Instant::now());
 
@@ -248,10 +245,7 @@ fn text_input_typing_and_editing() {
     },
     now,
   );
-  ui.handle_input(
-    UiInput::Text { text: "X".into() },
-    now,
-  );
+  ui.handle_input(UiInput::Text { text: "X".into() }, now);
   run_actions(&mut ui);
   assert_eq!(*latest.lock().unwrap(), "helXl");
 }
@@ -399,7 +393,8 @@ fn animations_request_frames_until_done() {
   let mut ui = Ui::new();
   ui.set_viewport(400, 300, 1.0);
   ui.apply(|ui| {
-    ui.button("Animated", || {}).animate(AnimationSpec::fade_in(200));
+    ui.button("Animated", || {})
+      .animate(AnimationSpec::fade_in(200));
   });
   let t0 = Instant::now();
   let r0 = ui.prepare(t0);
@@ -430,6 +425,12 @@ fn dpi_scale_converts_input_coordinates() {
   left_click(&mut ui, cx * 2.0, cy * 2.0, Instant::now());
   run_actions(&mut ui);
   assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn ui_is_send() {
+  fn assert_send<T: Send>() {}
+  assert_send::<Ui>();
 }
 
 #[test]

@@ -742,37 +742,6 @@ impl<'a, R: Runtime, M: Manager<R>> WebviewWindowBuilder<'a, R, M> {
     self
   }
 
-  /// Sets the window to be created transient for parent.
-  ///
-  /// See <https://docs.gtk.org/gtk3/method.Window.set_transient_for.html>
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-  ))]
-  pub fn transient_for(mut self, parent: &WebviewWindow<R>) -> crate::Result<Self> {
-    self.window_builder = self.window_builder.transient_for(&parent.window)?;
-    Ok(self)
-  }
-
-  /// Sets the window to be created transient for parent.
-  ///
-  /// See <https://docs.gtk.org/gtk3/method.Window.set_transient_for.html>
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-  ))]
-  #[must_use]
-  pub fn transient_for_raw(mut self, parent: &impl gtk::prelude::IsA<gtk::Window>) -> Self {
-    self.window_builder = self.window_builder.transient_for_raw(parent);
-    self
-  }
-
   /// Enables or disables drag and drop support of this window.
   ///
   /// Note: this is a different config from [`Self::disable_drag_drop_handler`]
@@ -1493,47 +1462,6 @@ impl<R: Runtime, M: Manager<R>> WebviewWindowBuilder<'_, R, M> {
     self
   }
 
-  /// Set the environment for the webview.
-  /// Useful if you need to share the same environment, for instance when using the [`Self::on_new_window`].
-  #[cfg(all(feature = "wry", windows))]
-  pub fn with_environment(
-    mut self,
-    environment: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment,
-  ) -> Self {
-    self.webview_builder = self.webview_builder.with_environment(environment);
-    self
-  }
-
-  /// Creates a new webview sharing the same web process with the provided webview.
-  /// Useful if you need to link a webview to another, for instance when using the [`Self::on_new_window`].
-  #[cfg(all(
-    feature = "wry",
-    any(
-      target_os = "linux",
-      target_os = "dragonfly",
-      target_os = "freebsd",
-      target_os = "netbsd",
-      target_os = "openbsd",
-    )
-  ))]
-  pub fn with_related_view(mut self, related_view: webkit2gtk::WebView) -> Self {
-    self.webview_builder = self.webview_builder.with_related_view(related_view);
-    self
-  }
-
-  /// Set the webview configuration.
-  /// Useful if you need to share the same webview configuration, for instance when using the [`Self::on_new_window`].
-  #[cfg(target_os = "macos")]
-  pub fn with_webview_configuration(
-    mut self,
-    webview_configuration: objc2::rc::Retained<objc2_web_kit::WKWebViewConfiguration>,
-  ) -> Self {
-    self.webview_builder = self
-      .webview_builder
-      .with_webview_configuration(webview_configuration);
-    self
-  }
-
   /// Set the window features.
   /// Useful if you need to share the same window features, for instance when using the [`Self::on_new_window`].
   #[cfg(any(
@@ -1554,35 +1482,6 @@ impl<R: Runtime, M: Manager<R>> WebviewWindowBuilder<'_, R, M> {
       self.window_builder = self.window_builder.inner_size(size.width, size.height);
     }
 
-    #[cfg(target_os = "macos")]
-    {
-      self.webview_builder = self
-        .webview_builder
-        .with_webview_configuration(features.opener().target_configuration.clone());
-    }
-
-    #[cfg(all(feature = "wry", windows))]
-    {
-      self.webview_builder = self
-        .webview_builder
-        .with_environment(features.opener().environment.clone());
-    }
-
-    #[cfg(all(
-      feature = "wry",
-      any(
-        target_os = "linux",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd",
-      )
-    ))]
-    {
-      self.webview_builder = self
-        .webview_builder
-        .with_related_view(features.opener().webview.clone());
-    }
     self
   }
 }
@@ -1633,7 +1532,7 @@ impl<R: Runtime, M: Manager<R>> WebviewWindowBuilder<'_, R, M> {
 }
 
 /// A type that wraps a [`Window`] together with a [`Webview`].
-#[default_runtime(crate::Wry, wry)]
+#[default_runtime(crate::OpenGl, opengl)]
 #[derive(Debug)]
 pub struct WebviewWindow<R: Runtime> {
   pub(crate) window: Window<R>,
@@ -1715,6 +1614,22 @@ impl<R: Runtime> WebviewWindow<R> {
   /// The webview label.
   pub fn label(&self) -> &str {
     self.webview.label()
+  }
+
+  /// Replaces the native UI tree rendered inside this window.
+  pub fn set_ui(&self, ui: crate::ui::Ui) -> crate::Result<()> {
+    self.window.set_ui(ui)
+  }
+
+  /// Applies a builder closure to this window's native UI tree on the main
+  /// thread.
+  pub fn ui<F: FnOnce(&mut crate::ui::Ui) + Send + 'static>(&self, f: F) -> crate::Result<()> {
+    self.window.ui(f)
+  }
+
+  /// Requests a redraw of the window's native UI.
+  pub fn request_redraw(&self) -> crate::Result<()> {
+    self.window.request_redraw()
   }
 
   /// Registers a window event listener.
@@ -2043,34 +1958,6 @@ impl<R: Runtime> WebviewWindow<R> {
   #[cfg(windows)]
   pub fn hwnd(&self) -> crate::Result<HWND> {
     self.window.hwnd()
-  }
-
-  /// Returns the `ApplicationWindow` from gtk crate that is used by this window.
-  ///
-  /// Note that this type can only be used on the main thread.
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-  ))]
-  pub fn gtk_window(&self) -> crate::Result<gtk::ApplicationWindow> {
-    self.window.gtk_window()
-  }
-
-  /// Returns the vertical [`gtk::Box`] that is added by default as the sole child of this window.
-  ///
-  /// Note that this type can only be used on the main thread.
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-  ))]
-  pub fn default_vbox(&self) -> crate::Result<gtk::Box> {
-    self.window.default_vbox()
   }
 
   /// Returns the name of the Android activity associated with this window.
@@ -2571,8 +2458,8 @@ impl<R: Runtime> WebviewWindow<R> {
   /// }
   /// ```
   #[allow(clippy::needless_doctest_main)] // To avoid a large diff
-  #[cfg(feature = "wry")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "wry")))]
+  #[cfg(feature = "opengl")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "opengl")))]
   pub fn with_webview<F: FnOnce(crate::webview::PlatformWebview) + Send + 'static>(
     &self,
     f: F,

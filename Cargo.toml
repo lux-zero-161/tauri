@@ -30,6 +30,7 @@ members = [
   "bench/tests/helloworld/src-tauri",
 
   # examples
+  "examples/native-ui/src-tauri",
   "examples/file-associations/src-tauri",
   "examples/resources/src-tauri",
   "examples/api/src-tauri",

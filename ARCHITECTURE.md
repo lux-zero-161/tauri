@@ -10,6 +10,18 @@ Tauri is a polyglot and generic toolkit that is very composable and allows engin
 
 Tauri apps can have custom menus and have tray-type interfaces. They can be updated, and are managed by the user's operating system as expected. They are very small, because they use the OS's webview. They do not ship a runtime, since the final binary is compiled from Rust. This makes the reversing of Tauri apps not a trivial task.
 
+## Native OpenGL Fork Architecture
+
+This fork of Tauri removes the webview rendering path and renders interfaces directly through OpenGL 3.3 Core. The remainder of this document describes upstream Tauri concepts; where it mentions `wry`, `tao` or WebView rendering, those parts are replaced as follows:
+
+- **`crates/tauri-runtime-opengl`** (replaces `tauri-runtime-wry`): implements Tauri's `Runtime`, `RuntimeHandle`, `WindowDispatch` and `WebviewDispatch` traits on top of `winit` (windows, events, monitors, DPI) + `glutin` (OpenGL 3.3 Core contexts and surfaces) + `glow` (GL function loading). Each window owns its own OpenGL context, `tauri_ui::Ui` tree and `tauri_ui::Renderer`. The event loop maps winit window/input/theme events into Tauri window events and UI input, drains UI callbacks on the main thread, and schedules redraws only when animations or timers need them.
+- **`crates/tauri-ui`**: the native UI engine. It contains the retained widget tree and builder (`Ui`), a flexbox-like layout engine (column/row/wrap/grid/scroll), pointer and keyboard interaction handling, themes, fonts (`fontdue`) and an OpenGL 3.3 renderer (`Renderer`) with a shader pair for rounded rectangles, borders and shadows, a shared RGBA texture atlas for glyphs/icons/images, scissor clipping, batching, offscreen framebuffers and statistics.
+- **`crates/tauri`**: keeps the application lifecycle, configuration, commands, state, events, plugins and window APIs. The default runtime is `tauri::OpenGl` under the default `opengl` feature. `Window::ui`, `Window::set_ui`, `Window::request_redraw` and `AppHandle::window` expose the native UI builder; `WindowDispatch` gained `set_ui` / `with_ui` / `request_redraw` hooks.
+- **`crates/tauri-runtime`**: the runtime abstraction. WebView-specific fields and browser engine handle types were removed from `WebviewAttributes`, `NewWindowOpener`, `RawWindow` and `WindowBuilder`; the `WindowDispatch` trait exposes native UI hooks and the `Error` enum gained `Unsupported` and `WindowOperation`.
+- **No browser engine**: `wry`, `tao`, `webview2-com`, `webkit2gtk` and `objc2-web-kit` are no longer dependencies of `tauri`, `tauri-runtime` or the runtime crate. JavaScript evaluation, navigation, cookies, devtools and other browser features return `Unsupported` or were removed.
+
+See [NATIVE_TAURI.md](./NATIVE_TAURI.md) for the full architecture, API documentation, compatibility matrix, platform status and verification details.
+
 ## What Tauri is NOT
 
 - Tauri is not a lightweight kernel wrapper...instead it directly uses [WRY](https://github.com/tauri-apps/wry) and [TAO](https://github.com/tauri-apps/tao) to do the heavy-lifting in making system calls to the OS.

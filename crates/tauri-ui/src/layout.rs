@@ -77,9 +77,7 @@ fn natural_width(node: &Node, ctx: &mut LayoutCtx) -> f32 {
   }
   let pad = node.style.padding;
   match &node.kind {
-    WidgetKind::Label {
-      text, size, ..
-    } => {
+    WidgetKind::Label { text, size, .. } => {
       let px = text_px(*size, ctx);
       let width = text
         .split('\n')
@@ -152,20 +150,24 @@ pub(crate) fn layout_node(
   let inner_w = (w - pad.horizontal()).max(0.0);
 
   let (h, lines) = match &node.kind {
-    WidgetKind::Column | WidgetKind::Panel | WidgetKind::Grid { .. } | WidgetKind::Scroll { .. } => {
+    WidgetKind::Column
+    | WidgetKind::Panel
+    | WidgetKind::Grid { .. }
+    | WidgetKind::Scroll { .. } => {
       let (h, lines) = layout_container(node, w, assigned_h, ctx, states);
       (h, lines)
     }
     WidgetKind::Label {
-      text,
-      size,
-      wrap,
-      ..
+      text, size, wrap, ..
     } => {
       let px = text_px(*size, ctx);
       let (_, line_h) = ctx.fonts.line_metrics(None, px);
       let line_h = line_h / ctx.scale;
-      let lines = if *wrap && (assigned_w.is_some() || style.width.is_some() || style.height.is_none() && assigned_w.is_some()) {
+      let lines = if *wrap
+        && (assigned_w.is_some()
+          || style.width.is_some()
+          || style.height.is_none() && assigned_w.is_some())
+      {
         if inner_w > 0.5 {
           ctx.fonts.wrap_lines(None, text, px, inner_w * ctx.scale)
         } else {
@@ -259,22 +261,16 @@ fn layout_container(
   };
 
   let (content_h, target_h) = match direction {
-    FlexDirection::Row => layout_row(
-      node,
-      &style,
-      avail_w,
-      assigned_h,
-      gap,
-      ctx,
-      states,
-    ),
+    FlexDirection::Row => layout_row(node, &style, avail_w, assigned_h, gap, ctx, states),
     FlexDirection::Column => {
       if is_grid {
         let columns = match &node.kind {
           WidgetKind::Grid { columns } => (*columns).max(1),
           _ => 1,
         };
-        layout_grid(node, &style, inner_w, avail_w, columns, gap, assigned_h, ctx, states)
+        layout_grid(
+          node, &style, inner_w, avail_w, columns, gap, assigned_h, ctx, states,
+        )
       } else {
         layout_column(
           node,
@@ -296,7 +292,8 @@ fn layout_container(
     if let Some(explicit) = style.height {
       explicit
     } else if let Some(assigned) = assigned_h {
-      assigned.min(max_height.unwrap_or(assigned).max(content_h.min(assigned)))
+      assigned
+        .min(max_height.unwrap_or(assigned).max(content_h.min(assigned)))
         .max(0.0)
     } else {
       content_h.min(max_height.unwrap_or(content_h))
@@ -350,7 +347,13 @@ fn layout_column(
       .or(max_height.map(|m| natural_h.min(m + pad.vertical())))
       .unwrap_or(natural_h)
   } else {
-    explicit_total.unwrap_or(natural_h).max(if explicit_total.is_some() { 0.0 } else { natural_h })
+    explicit_total
+      .unwrap_or(natural_h)
+      .max(if explicit_total.is_some() {
+        0.0
+      } else {
+        natural_h
+      })
   };
   let inner_h = (target_h - pad.vertical()).max(0.0);
 
@@ -471,12 +474,7 @@ fn layout_row(
 
     let mut line_heights = Vec::with_capacity(lines.len());
     for line in &lines {
-      line_heights.push(
-        line
-          .iter()
-          .map(|i| nat_h[*i])
-          .fold(0.0f32, f32::max),
-      );
+      line_heights.push(line.iter().map(|i| nat_h[*i]).fold(0.0f32, f32::max));
     }
     let gaps = gap * (lines.len().saturating_sub(1)) as f32;
     let natural_content_h = line_heights.iter().sum::<f32>() + gaps;
@@ -486,8 +484,8 @@ fn layout_row(
     let mut y = pad.top;
     for (line_idx, line) in lines.iter().enumerate() {
       let line_h = line_heights[line_idx];
-      let used_w: f32 = line.iter().map(|i| nat_w[*i]).sum::<f32>()
-        + gap * (line.len().saturating_sub(1)) as f32;
+      let used_w: f32 =
+        line.iter().map(|i| nat_w[*i]).sum::<f32>() + gap * (line.len().saturating_sub(1)) as f32;
       let free = (avail_w - used_w).max(0.0);
       let (mut x, extra_gap) = match style.justify_content {
         JustifyContent::Start => (pad.left, 0.0),
@@ -519,7 +517,6 @@ fn layout_row(
     return (natural_content_h + pad.vertical(), target_h);
   }
 
-  let base_sum = nat_w.iter().sum::<f32>() + gap * (n.saturating_sub(1)) as f32;
   let max_nat_h = nat_h.iter().copied().fold(0.0f32, f32::max);
   let natural_h = max_nat_h + pad.vertical();
   let has_explicit_h = style.height.is_some() || assigned_h.is_some();
@@ -529,15 +526,28 @@ fn layout_row(
   let mut final_w = nat_w.clone();
   let mut final_h = nat_h.clone();
   let has_grow = node.children.iter().any(|c| c.style.grow > 0.0);
-  let extra = avail_w - base_sum;
   let mut consumed_grow = false;
-  if extra > 0.5 && has_grow {
+  if has_grow {
     let total_grow: f32 = node.children.iter().map(|c| c.style.grow).sum();
     if total_grow > 0.0 {
+      let gaps = gap * (n.saturating_sub(1)) as f32;
+      let fixed: f32 = (0..n)
+        .filter(|i| node.children[*i].style.grow <= 0.0)
+        .map(|i| nat_w[i])
+        .sum();
+      let grow_natural: f32 = (0..n)
+        .filter(|i| node.children[*i].style.grow > 0.0)
+        .map(|i| nat_w[i])
+        .sum();
+      let remaining = (avail_w - fixed - gaps).max(0.0);
       for i in 0..n {
         let grow = node.children[i].style.grow;
         if grow > 0.0 {
-          let allocated = nat_w[i] + extra * grow / total_grow;
+          let allocated = if remaining >= grow_natural {
+            nat_w[i] + (remaining - grow_natural) * grow / total_grow
+          } else {
+            remaining * grow / total_grow
+          };
           let align = node.children[i]
             .style
             .align_self
@@ -569,7 +579,13 @@ fn layout_row(
         } else {
           None
         };
-        let (w, h) = layout_node(&mut node.children[i], assigned_w, Some(inner_h), ctx, states);
+        let (w, h) = layout_node(
+          &mut node.children[i],
+          assigned_w,
+          Some(inner_h),
+          ctx,
+          states,
+        );
         final_w[i] = w;
         final_h[i] = h;
       }
@@ -639,8 +655,7 @@ fn layout_grid(
     let row = i / cols;
     row_heights[row] = row_heights[row].max(h);
   }
-  let natural_content_h =
-    row_heights.iter().sum::<f32>() + gap * (rows.saturating_sub(1)) as f32;
+  let natural_content_h = row_heights.iter().sum::<f32>() + gap * (rows.saturating_sub(1)) as f32;
   let natural_h = natural_content_h + pad.vertical();
   let target_h = style.height.or(assigned_h).unwrap_or(natural_h);
 

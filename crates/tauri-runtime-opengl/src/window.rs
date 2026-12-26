@@ -19,50 +19,44 @@ use glutin::{
 };
 use raw_window_handle::{HandleError, WindowHandle};
 use tauri_runtime::{
-  dpi::{
-    PhysicalPosition, PhysicalSize, Position, Rect, Size,
-  },
+  DeviceEventFilter, Error, Icon, ProgressBarState, ResizeDirection, Result, UserAttentionType,
+  UserEvent, WebviewDispatch, WebviewEventId, WindowDispatch, WindowEventId,
+  dpi::{PhysicalPosition, PhysicalSize, Position, Rect, Size},
   monitor::Monitor,
   webview::{DetachedWebview, PendingWebview},
   window::{
     CursorIcon, DetachedWindow, PendingWindow, WebviewEvent, WindowEvent, WindowId,
     WindowSizeConstraints,
   },
-  DeviceEventFilter, Error, Icon, ProgressBarState, ResizeDirection, Result,
-  UserAttentionType, UserEvent, WebviewDispatch, WebviewEventId, WindowDispatch,
-  WindowEventId,
 };
 use tauri_ui::{Modifiers, Ui};
-use tauri_utils::{
-  config::Color,
-  Theme,
-};
+use tauri_utils::{Theme, config::Color};
 use winit::{
   dpi::{
     LogicalPosition as WinitLogicalPosition, LogicalSize as WinitLogicalSize,
-    PhysicalPosition as WinitPhysicalPosition, PhysicalSize as WinitPhysicalSize, Position as WinitPosition,
-    Size as WinitSize,
+    PhysicalPosition as WinitPhysicalPosition, PhysicalSize as WinitPhysicalSize,
+    Position as WinitPosition, Size as WinitSize,
   },
   event_loop::ActiveEventLoop,
   window::{
     CursorGrabMode, CursorIcon as WinitCursorIcon, Fullscreen, Icon as WinitIcon,
-    ResizeDirection as WinitResizeDirection,
-    UserAttentionType as WinitUserAttentionType, Window as WinitWindow, WindowButtons,
-    WindowLevel,
+    ResizeDirection as WinitResizeDirection, UserAttentionType as WinitUserAttentionType,
+    Window as WinitWindow, WindowButtons, WindowLevel,
   },
 };
 
 use crate::{
+  Context, SendRawWindowHandle, WindowBuilderWrapper,
   builder::{to_ui_color, to_winit_theme},
-  monitor_from_point, monitor_from_winit, Context, SendRawWindowHandle,
-  WindowBuilderWrapper,
+  monitor_from_point, monitor_from_winit,
 };
 
 /// Persistent interaction state of a native webview surface.
 ///
 /// In the native OpenGL runtime the UI is rendered on the window surface, so a
 /// webview only carries its label and virtual URL for API compatibility.
-pub(crate) struct WebviewEntry {  pub label: String,
+pub(crate) struct WebviewEntry {
+  pub label: String,
   pub url: String,
 }
 
@@ -121,6 +115,7 @@ pub struct WindowEntry {
   pub(crate) raw_window_handle: SendRawWindowHandle,
   pub(crate) flags: WindowFlags,
   pub(crate) last_frame: Instant,
+  pub(crate) created_at: Instant,
   pub(crate) screenshot_taken: bool,
   pub(crate) destroyed: bool,
 }
@@ -160,14 +155,19 @@ impl WindowEntry {
     #[cfg(debug_assertions)]
     if !self.screenshot_taken {
       if let Some(path) = std::env::var_os("TAURI_OPENGL_SCREENSHOT") {
-        self.screenshot_taken = true;
-        if let Err(err) = tauri_ui::Renderer::save_screenshot(
-          &self.gl,
-          &path,
-          size.width,
-          size.height,
-        ) {
-          log::warn!("failed to save screenshot: {err}");
+        let delay_ms = std::env::var("TAURI_OPENGL_SCREENSHOT_DELAY_MS")
+          .ok()
+          .and_then(|v| v.parse::<u64>().ok())
+          .unwrap_or(900);
+        if now.saturating_duration_since(self.created_at)
+          >= std::time::Duration::from_millis(delay_ms)
+        {
+          self.screenshot_taken = true;
+          if let Err(err) =
+            tauri_ui::Renderer::save_screenshot(&self.gl, &path, size.width, size.height)
+          {
+            log::warn!("failed to save screenshot: {err}");
+          }
         }
       }
     }
@@ -180,9 +180,7 @@ impl WindowEntry {
   /// Updates the OpenGL surface and UI viewport after a resize or DPI change.
   pub(crate) fn handle_resize(&mut self, width: u32, height: u32, scale: f64) {
     self.scale_factor = scale;
-    self
-      .ui
-      .set_viewport(width.max(1), height.max(1), scale);
+    self.ui.set_viewport(width.max(1), height.max(1), scale);
     if let (Some(w), Some(h)) = (
       std::num::NonZeroU32::new(width),
       std::num::NonZeroU32::new(height),
@@ -374,7 +372,8 @@ fn window_op_err(err: impl std::fmt::Display) -> Error {
 impl<T: UserEvent> Context<T> {
   pub(crate) fn with_window<F>(&self, id: WindowId, f: F) -> Result<()>
   where
-    F: FnOnce(&ActiveEventLoop, &Context<T>, &MainThreadState<T>, &mut WindowEntry) + Send + 'static,
+    F:
+      FnOnce(&ActiveEventLoop, &Context<T>, &MainThreadState<T>, &mut WindowEntry) + Send + 'static,
   {
     self.send_task(move |event_loop, context, state| {
       if let Some(entry) = state.window(id) {
@@ -403,7 +402,9 @@ impl<T: UserEvent> Context<T> {
     })?
   }
 
-  pub(crate) fn create_window_from_handle<F: Fn(tauri_runtime::window::RawWindow<'_>) + Send + 'static>(
+  pub(crate) fn create_window_from_handle<
+    F: Fn(tauri_runtime::window::RawWindow<'_>) + Send + 'static,
+  >(
     self: &Arc<Self>,
     pending: PendingWindow<T, crate::OpenGl<T>>,
     after_window_creation: Option<F>,
@@ -456,7 +457,8 @@ impl<T: UserEvent> WindowDispatcher<T> {
 
   fn action<F>(&self, f: F) -> Result<()>
   where
-    F: FnOnce(&ActiveEventLoop, &Context<T>, &MainThreadState<T>, &mut WindowEntry) + Send + 'static,
+    F:
+      FnOnce(&ActiveEventLoop, &Context<T>, &MainThreadState<T>, &mut WindowEntry) + Send + 'static,
   {
     self.context.with_window(self.window_id, f)
   }
@@ -610,9 +612,7 @@ impl<T: UserEvent> WindowDispatch<T> for WindowDispatcher<T> {
   }
 
   fn current_monitor(&self) -> Result<Option<Monitor>> {
-    self.get(|_, _, _, entry| {
-      Ok(entry.window.current_monitor().map(monitor_from_winit))
-    })
+    self.get(|_, _, _, entry| Ok(entry.window.current_monitor().map(monitor_from_winit)))
   }
 
   fn primary_monitor(&self) -> Result<Option<Monitor>> {
@@ -644,33 +644,41 @@ impl<T: UserEvent> WindowDispatch<T> for WindowDispatcher<T> {
 
   fn theme(&self) -> Result<Theme> {
     self.get(|_, _, _, entry| {
-      Ok(
-        entry
-          .theme
-          .unwrap_or(if entry.ui.theme().dark { Theme::Dark } else { Theme::Light }),
-      )
+      Ok(entry.theme.unwrap_or(if entry.ui.theme().dark {
+        Theme::Dark
+      } else {
+        Theme::Light
+      }))
     })
   }
 
   fn center(&self) -> Result<()> {
     self.action(|_, _, _, entry| {
-      if let Some(monitor) = entry.window.current_monitor().or(entry.window.primary_monitor()) {
+      if let Some(monitor) = entry
+        .window
+        .current_monitor()
+        .or(entry.window.primary_monitor())
+      {
         let monitor_size = monitor.size();
         let monitor_pos = monitor.position();
         let outer = entry.window.outer_size();
         let x = monitor_pos.x + (monitor_size.width as i32 - outer.width as i32) / 2;
         let y = monitor_pos.y + (monitor_size.height as i32 - outer.height as i32) / 2;
-        entry.window.set_outer_position(WinitPhysicalPosition::new(x, y));
+        entry
+          .window
+          .set_outer_position(WinitPhysicalPosition::new(x, y));
       }
     })
   }
 
   fn request_user_attention(&self, request_type: Option<UserAttentionType>) -> Result<()> {
     self.action(move |_, _, _, entry| {
-      entry.window.request_user_attention(request_type.map(|t| match t {
-        UserAttentionType::Critical => WinitUserAttentionType::Critical,
-        UserAttentionType::Informational => WinitUserAttentionType::Informational,
-      }));
+      entry
+        .window
+        .request_user_attention(request_type.map(|t| match t {
+          UserAttentionType::Critical => WinitUserAttentionType::Critical,
+          UserAttentionType::Informational => WinitUserAttentionType::Informational,
+        }));
     })
   }
 
@@ -813,9 +821,7 @@ impl<T: UserEvent> WindowDispatch<T> for WindowDispatcher<T> {
       if always_on_bottom {
         entry.flags.always_on_top = false;
       }
-      entry
-        .window
-        .set_window_level(window_level(&entry.flags));
+      entry.window.set_window_level(window_level(&entry.flags));
     })
   }
 
@@ -825,9 +831,7 @@ impl<T: UserEvent> WindowDispatch<T> for WindowDispatcher<T> {
       if always_on_top {
         entry.flags.always_on_bottom = false;
       }
-      entry
-        .window
-        .set_window_level(window_level(&entry.flags));
+      entry.window.set_window_level(window_level(&entry.flags));
     })
   }
 
@@ -1006,9 +1010,7 @@ impl<T: UserEvent> WindowDispatch<T> for WindowDispatcher<T> {
   }
 
   fn start_dragging(&self) -> Result<()> {
-    self.try_action(|_, _, _, entry| {
-      entry.window.drag_window().map_err(window_op_err)
-    })
+    self.try_action(|_, _, _, entry| entry.window.drag_window().map_err(window_op_err))
   }
 
   fn start_resize_dragging(&self, direction: ResizeDirection) -> Result<()> {
@@ -1112,7 +1114,8 @@ impl<T: UserEvent> OpenGlWebviewDispatcher<T> {
 
   fn window_action<F>(&self, f: F) -> Result<()>
   where
-    F: FnOnce(&ActiveEventLoop, &Context<T>, &MainThreadState<T>, &mut WindowEntry) + Send + 'static,
+    F:
+      FnOnce(&ActiveEventLoop, &Context<T>, &MainThreadState<T>, &mut WindowEntry) + Send + 'static,
   {
     self.context.with_window(self.window_id, f)
   }
@@ -1316,5 +1319,3 @@ impl<T: UserEvent> WebviewDispatch<T> for OpenGlWebviewDispatcher<T> {
     Ok(())
   }
 }
-
-

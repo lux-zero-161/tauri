@@ -46,9 +46,7 @@ impl Canvas {
   }
 
   fn ring(&mut self, cx: f32, cy: f32, r: f32, thickness: f32) {
-    self.plot(|x, y| {
-      (((x - cx).powi(2) + (y - cy).powi(2)).sqrt() - r).abs() - thickness * 0.5
-    });
+    self.plot(|x, y| (((x - cx).powi(2) + (y - cy).powi(2)).sqrt() - r).abs() - thickness * 0.5);
   }
 
   fn line(&mut self, a: Point, b: Point, thickness: f32) {
@@ -136,7 +134,11 @@ pub(crate) fn rasterize(icon: Icon) -> Vec<u8> {
       for i in 0..8 {
         let angle = i as f32 * PI / 4.0;
         let (s, co) = angle.sin_cos();
-        c.line((32.0 + s * 19.0, 32.0 + co * 19.0), (32.0 + s * 25.0, 32.0 + co * 25.0), 6.0);
+        c.line(
+          (32.0 + s * 19.0, 32.0 + co * 19.0),
+          (32.0 + s * 25.0, 32.0 + co * 25.0),
+          6.0,
+        );
       }
     }
     Icon::Menu => {
@@ -145,9 +147,17 @@ pub(crate) fn rasterize(icon: Icon) -> Vec<u8> {
       }
     }
     Icon::Trash => {
-      c.polyline(&[(20.0, 21.0), (23.0, 52.0), (41.0, 52.0), (44.0, 21.0)], 5.0, false);
+      c.polyline(
+        &[(20.0, 21.0), (23.0, 52.0), (41.0, 52.0), (44.0, 21.0)],
+        5.0,
+        false,
+      );
       c.line((15.0, 20.0), (49.0, 20.0), 5.5);
-      c.polyline(&[(26.0, 20.0), (26.0, 13.0), (38.0, 13.0), (38.0, 20.0)], 5.0, false);
+      c.polyline(
+        &[(26.0, 20.0), (26.0, 13.0), (38.0, 13.0), (38.0, 20.0)],
+        5.0,
+        false,
+      );
       c.line((28.0, 29.0), (29.0, 45.0), 4.0);
       c.line((36.0, 29.0), (35.0, 45.0), 4.0);
     }
@@ -167,7 +177,13 @@ pub(crate) fn rasterize(icon: Icon) -> Vec<u8> {
     }
     Icon::File => {
       c.polyline(
-        &[(17.0, 11.0), (38.0, 11.0), (49.0, 22.0), (49.0, 53.0), (17.0, 53.0)],
+        &[
+          (17.0, 11.0),
+          (38.0, 11.0),
+          (49.0, 22.0),
+          (49.0, 53.0),
+          (17.0, 53.0),
+        ],
         5.0,
         true,
       );
@@ -196,7 +212,11 @@ pub(crate) fn rasterize(icon: Icon) -> Vec<u8> {
       for i in 0..8 {
         let angle = i as f32 * PI / 4.0;
         let (s, co) = angle.sin_cos();
-        c.line((32.0 + s * 17.0, 32.0 + co * 17.0), (32.0 + s * 24.0, 32.0 + co * 24.0), 5.0);
+        c.line(
+          (32.0 + s * 17.0, 32.0 + co * 17.0),
+          (32.0 + s * 24.0, 32.0 + co * 24.0),
+          5.0,
+        );
       }
     }
     Icon::Moon => {

@@ -183,8 +183,10 @@ fn rlib_size(target_dir: &std::path::Path, library: &str) -> Result<u64> {
 fn get_binary_sizes(target_dir: &Path, target: &str) -> Result<HashMap<String, u64>> {
   let mut sizes = HashMap::<String, u64>::new();
 
-  let wry_size = rlib_size(target_dir, "wry")?;
-  sizes.insert("wry_rlib".to_string(), wry_size);
+  let runtime_size = rlib_size(target_dir, "libtauri_runtime_opengl")?;
+  sizes.insert("tauri_runtime_opengl_rlib".to_string(), runtime_size);
+  let ui_size = rlib_size(target_dir, "libtauri_ui")?;
+  sizes.insert("tauri_ui_rlib".to_string(), ui_size);
 
   for (name, example_exe) in get_all_benchmarks(target) {
     let exe_path = utils::bench_root_path().join(&example_exe);

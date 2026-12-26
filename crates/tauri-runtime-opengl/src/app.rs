@@ -10,7 +10,7 @@ use std::{
   marker::PhantomData,
   num::NonZeroU32,
   rc::Rc,
-  sync::{mpsc, Arc},
+  sync::{Arc, mpsc},
 };
 
 use glutin::{
@@ -21,33 +21,34 @@ use glutin::{
   surface::{SurfaceAttributesBuilder, SwapInterval, WindowSurface},
 };
 use glutin_winit::{DisplayBuilder, GlWindow};
+use raw_window_handle::HasWindowHandle;
 use tauri_runtime::{
+  Error, ExitRequestedEventAction, Result, RunEvent, UserEvent,
   dpi::{PhysicalPosition, PhysicalSize},
   webview::{DetachedWebview, PendingWebview},
   window::{
     DetachedWindow, DetachedWindowWebview, PendingWindow, RawWindow, WindowEvent, WindowId,
   },
-  Error, ExitRequestedEventAction, Result, RunEvent, UserEvent,
 };
-use tauri_ui::{
-  Key as UiKey, Modifiers, PointerButton, Renderer, RendererOptions, Ui, UiInput,
-};
-use raw_window_handle::HasWindowHandle;
+use tauri_ui::{Key as UiKey, Modifiers, PointerButton, Renderer, RendererOptions, Ui, UiInput};
 use winit::{
   application::ApplicationHandler,
   event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent as WinitWindowEvent},
   event_loop::{ActiveEventLoop, ControlFlow},
   keyboard::{Key as WinitKey, NamedKey},
-  window::{WindowId as WinitWindowId},
+  window::WindowId as WinitWindowId,
 };
 
-use crate::{
-  builder::{from_winit_theme, to_ui_color, WindowBuilderWrapper},
-  is_active, with_active, window::WindowFlags, ActiveGuard, Context, Message,
-  OpenGlWebviewDispatcher, SendRawWindowHandle, WindowDispatcher, WindowEntry,
-};
-use crate::window::WebviewEntry;
 use crate::window::MainThreadState;
+use crate::window::WebviewEntry;
+use crate::{
+  ActiveGuard, Context, Message, OpenGlWebviewDispatcher, SendRawWindowHandle, WindowDispatcher,
+  WindowEntry,
+  builder::{WindowBuilderWrapper, from_winit_theme, to_ui_color},
+  is_active,
+  window::WindowFlags,
+  with_active,
+};
 
 /// Runtime handler driven by the winit event loop.
 pub struct AppHandler<T: UserEvent> {
@@ -65,10 +66,7 @@ impl<T: UserEvent> std::fmt::Debug for AppHandler<T> {
 }
 
 impl<T: UserEvent> AppHandler<T> {
-  pub(crate) fn new(
-    context: Arc<Context<T>>,
-    callback: Box<dyn FnMut(RunEvent<T>)>,
-  ) -> Self {
+  pub(crate) fn new(context: Arc<Context<T>>, callback: Box<dyn FnMut(RunEvent<T>)>) -> Self {
     let state = MainThreadState::new(callback);
     Self {
       context,
@@ -164,13 +162,12 @@ fn create_window_on_main<T: UserEvent, F: Fn(RawWindow<'_>) + Send + 'static>(
         .max_by_key(|config| config_score(config))
         .expect("at least one OpenGL configuration must be available")
     })
-    .map_err(|err| Error::WindowOperation(format!("failed to create window/OpenGL display: {err}")))?;
+    .map_err(|err| {
+      Error::WindowOperation(format!("failed to create window/OpenGL display: {err}"))
+    })?;
   let window = window.ok_or(Error::CreateWindow)?;
 
-  let raw_handle = window
-    .window_handle()
-    .ok()
-    .map(|handle| handle.as_raw());
+  let raw_handle = window.window_handle().ok().map(|handle| handle.as_raw());
   let gl_display = gl_config.display();
   let context_attributes = ContextAttributesBuilder::new()
     .with_context_api(ContextApi::OpenGl(Some(Version::new(3, 3))))
@@ -183,9 +180,9 @@ fn create_window_on_main<T: UserEvent, F: Fn(RawWindow<'_>) + Send + 'static>(
     .map_err(|err| Error::WindowOperation(format!("failed to create surface attributes: {err}")))?;
   let gl_surface = unsafe { gl_display.create_window_surface(&gl_config, &surface_attributes) }
     .map_err(|err| Error::WindowOperation(format!("failed to create window surface: {err}")))?;
-  let gl_context = not_current
-    .make_current(&gl_surface)
-    .map_err(|err| Error::WindowOperation(format!("failed to make OpenGL context current: {err}")))?;
+  let gl_context = not_current.make_current(&gl_surface).map_err(|err| {
+    Error::WindowOperation(format!("failed to make OpenGL context current: {err}"))
+  })?;
   if let Some(interval) = NonZeroU32::new(1) {
     let _ = gl_surface.set_swap_interval(&gl_context, SwapInterval::Wait(interval));
   }
@@ -253,6 +250,7 @@ fn create_window_on_main<T: UserEvent, F: Fn(RawWindow<'_>) + Send + 'static>(
     raw_window_handle: SendRawWindowHandle(raw_window_handle),
     flags,
     last_frame: std::time::Instant::now(),
+    created_at: std::time::Instant::now(),
     screenshot_taken: false,
     destroyed: false,
   };
@@ -308,7 +306,13 @@ pub(crate) fn create_window<T: UserEvent, F: Fn(RawWindow<'_>) + Send + 'static>
     let context_ref = context.clone();
     return with_active::<T, Result<DetachedWindow<T, crate::OpenGl<T>>>>(
       move |event_loop, _, state| {
-        create_window_on_main(event_loop, &context_ref, state, pending, after_window_creation)
+        create_window_on_main(
+          event_loop,
+          &context_ref,
+          state,
+          pending,
+          after_window_creation,
+        )
       },
     )
     .ok_or(Error::EventLoopClosed)?;
@@ -320,18 +324,16 @@ pub(crate) fn create_window<T: UserEvent, F: Fn(RawWindow<'_>) + Send + 'static>
   let ctx_for_task = context.clone();
   context
     .proxy
-    .send_event(Message::Task(Box::new(
-      move |event_loop, _, state| {
-        let result = create_window_on_main(
-          event_loop,
-          &ctx_for_task,
-          state,
-          pending,
-          after_window_creation,
-        );
-        let _ = tx.send(result);
-      },
-    )))
+    .send_event(Message::Task(Box::new(move |event_loop, _, state| {
+      let result = create_window_on_main(
+        event_loop,
+        &ctx_for_task,
+        state,
+        pending,
+        after_window_creation,
+      );
+      let _ = tx.send(result);
+    })))
     .map_err(|_| Error::EventLoopClosed)?;
   rx.recv().map_err(|_| Error::FailedToReceiveMessage)?
 }
@@ -368,9 +370,9 @@ pub(crate) fn create_webview<T: UserEvent>(
   if is_active::<T>() {
     let context = context.clone();
     let context_ref = context.clone();
-    return with_active::<T, Result<DetachedWebview<T, crate::OpenGl<T>>>>(
-      move |_, _, state| create_webview_on_main(&context_ref, state, window_id, pending),
-    )
+    return with_active::<T, Result<DetachedWebview<T, crate::OpenGl<T>>>>(move |_, _, state| {
+      create_webview_on_main(&context_ref, state, window_id, pending)
+    })
     .ok_or(Error::EventLoopClosed)?;
   }
   if std::thread::current().id() == context.main_thread_id {
@@ -380,12 +382,10 @@ pub(crate) fn create_webview<T: UserEvent>(
   let ctx_for_task = context.clone();
   context
     .proxy
-    .send_event(Message::Task(Box::new(
-      move |_, _, state| {
-        let result = create_webview_on_main(&ctx_for_task, state, window_id, pending);
-        let _ = tx.send(result);
-      },
-    )))
+    .send_event(Message::Task(Box::new(move |_, _, state| {
+      let result = create_webview_on_main(&ctx_for_task, state, window_id, pending);
+      let _ = tx.send(result);
+    })))
     .map_err(|_| Error::EventLoopClosed)?;
   rx.recv().map_err(|_| Error::FailedToReceiveMessage)?
 }
@@ -600,10 +600,9 @@ fn handle_window_event<T: UserEvent>(
           Ok(entry) => entry,
           Err(_) => return,
         };
-        entry.ui.handle_input(
-          UiInput::FocusChanged { focused },
-          std::time::Instant::now(),
-        );
+        entry
+          .ui
+          .handle_input(UiInput::FocusChanged { focused }, std::time::Instant::now());
         entry.window.request_redraw();
       }
       emit_window_event(context, state, window_id, WindowEvent::Focused(focused));
@@ -691,7 +690,11 @@ fn handle_window_event<T: UserEvent>(
       }
       drain_actions(&entry);
     }
-    WinitWindowEvent::MouseInput { state: element_state, button, .. } => {
+    WinitWindowEvent::MouseInput {
+      state: element_state,
+      button,
+      ..
+    } => {
       let Some(entry) = state.window(window_id) else {
         return;
       };
@@ -795,7 +798,17 @@ fn handle_window_event<T: UserEvent>(
           _ => None,
         };
         if let Some(key) = special {
-          if !event.repeat || matches!(key, UiKey::Backspace | UiKey::Delete | UiKey::Left | UiKey::Right | UiKey::Up | UiKey::Down) {
+          if !event.repeat
+            || matches!(
+              key,
+              UiKey::Backspace
+                | UiKey::Delete
+                | UiKey::Left
+                | UiKey::Right
+                | UiKey::Up
+                | UiKey::Down
+            )
+          {
             entry.ui.handle_input(
               UiInput::Key {
                 key,
@@ -878,6 +891,11 @@ impl<T: UserEvent> ApplicationHandler<Message<T>> for AppHandler<T> {
         }
         if entry.ui.is_animating() {
           request_redraw.push(entry.window.clone());
+        } else if cfg!(debug_assertions)
+          && !entry.screenshot_taken
+          && std::env::var_os("TAURI_OPENGL_SCREENSHOT").is_some()
+        {
+          request_redraw.push(entry.window.clone());
         } else if let Some(deadline) = entry.next_deadline {
           match next_deadline {
             Some(current) if current <= deadline => {}
@@ -893,7 +911,9 @@ impl<T: UserEvent> ApplicationHandler<Message<T>> for AppHandler<T> {
       window.request_redraw();
     }
     match next_deadline {
-      Some(deadline) if deadline > now => event_loop.set_control_flow(ControlFlow::WaitUntil(deadline)),
+      Some(deadline) if deadline > now => {
+        event_loop.set_control_flow(ControlFlow::WaitUntil(deadline))
+      }
       Some(_) => event_loop.set_control_flow(ControlFlow::Poll),
       None => event_loop.set_control_flow(ControlFlow::Wait),
     }

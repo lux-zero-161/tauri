@@ -1,0 +1,16 @@
+{
+  "$schema": "../../../crates/tauri-schema-generator/schemas/config.schema.json",
+  "productName": "Tauri Native UI",
+  "version": "0.1.0",
+  "identifier": "com.tauri.native-ui",
+  "build": {},
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": false
+  }
+}

@@ -405,7 +405,7 @@ impl<R: Runtime> AssetResolver<R> {
 /// A handle to the currently running application.
 ///
 /// This type implements [`Manager`] which allows for manipulation of global application items.
-#[default_runtime(crate::Wry, wry)]
+#[default_runtime(crate::OpenGl, opengl)]
 #[derive(Debug)]
 pub struct AppHandle<R: Runtime> {
   pub(crate) runtime_handle: R::Handle,
@@ -417,151 +417,6 @@ pub struct AppHandle<R: Runtime> {
 #[derive(Debug)]
 struct EventLoop {
   main_thread_id: ThreadId,
-}
-
-/// APIs specific to the wry runtime.
-#[cfg(feature = "wry")]
-impl AppHandle<crate::Wry> {
-  /// Create a new tao window using a callback. The event loop must be running at this point.
-  pub fn create_tao_window<
-    F: FnOnce() -> (String, tauri_runtime_wry::TaoWindowBuilder) + Send + 'static,
-  >(
-    &self,
-    f: F,
-  ) -> crate::Result<std::sync::Weak<tauri_runtime_wry::Window>> {
-    self.runtime_handle.create_tao_window(f).map_err(Into::into)
-  }
-
-  /// Sends a window message to the event loop.
-  pub fn send_tao_window_event(
-    &self,
-    window_id: tauri_runtime_wry::TaoWindowId,
-    message: tauri_runtime_wry::WindowMessage,
-  ) -> crate::Result<()> {
-    self
-      .runtime_handle
-      .send_event(tauri_runtime_wry::Message::Window(
-        self.runtime_handle.window_id(window_id),
-        message,
-      ))
-      .map_err(Into::into)
-  }
-}
-
-#[cfg(target_vendor = "apple")]
-impl<R: Runtime> AppHandle<R> {
-  /// Fetches all Data Store Identifiers by this app
-  ///
-  /// Needs to be called from Main Thread
-  #[deprecated(since = "2.13.0", note = "Use `fetch_profile_identifiers` instead.")]
-  pub async fn fetch_data_store_identifiers(&self) -> crate::Result<Vec<[u8; 16]>> {
-    self.fetch_profile_identifiers().await
-  }
-
-  /// Deletes a Data Store of this app
-  ///
-  /// Needs to be called from Main Thread
-  #[deprecated(since = "2.13.0", note = "Use `remove_profile` instead.")]
-  pub async fn remove_data_store(&self, uuid: [u8; 16]) -> crate::Result<()> {
-    self.remove_profile(uuid).await
-  }
-}
-
-#[cfg(any(target_vendor = "apple", windows))]
-impl<R: Runtime> AppHandle<R> {
-  /// Fetches the identifiers of the browsing data profiles of this app,
-  /// see [`WebviewBuilder::profile_identifier`](crate::webview::WebviewBuilder::profile_identifier).
-  ///
-  /// ## Platform-specific
-  ///
-  /// - **macOS / iOS**: Lists the identifiers of the app's [`WKWebsiteDataStore`]s.
-  ///   Available on macOS >= 14 and iOS >= 17.
-  /// - **Windows**: Lists the WebView2 profiles stored in the app local data directory, which is the default data directory,
-  ///   and in the [data directories](crate::webview::WebviewBuilder::data_directory) of the webviews created since the app started.
-  ///
-  /// [`WKWebsiteDataStore`]: https://developer.apple.com/documentation/webkit/wkwebsitedatastore
-  pub async fn fetch_profile_identifiers(&self) -> crate::Result<Vec<[u8; 16]>> {
-    let (tx, rx) = tokio::sync::oneshot::channel::<Result<Vec<[u8; 16]>, tauri_runtime::Error>>();
-    let lock: Arc<Mutex<Option<_>>> = Arc::new(Mutex::new(Some(tx)));
-    let runtime_handle = self.runtime_handle.clone();
-    let data_directories = self.profile_data_directories();
-
-    self.run_on_main_thread(move || {
-      let cloned_lock = lock.clone();
-      if let Err(err) = runtime_handle.fetch_profile_identifiers(data_directories, move |ids| {
-        if let Some(tx) = cloned_lock.lock().unwrap().take() {
-          let _ = tx.send(Ok(ids));
-        }
-      }) {
-        if let Some(tx) = lock.lock().unwrap().take() {
-          let _ = tx.send(Err(err));
-        }
-      }
-    })?;
-
-    rx.await?.map_err(Into::into)
-  }
-
-  /// Deletes the browsing data profile with the given identifier,
-  /// see [`WebviewBuilder::profile_identifier`](crate::webview::WebviewBuilder::profile_identifier).
-  ///
-  /// Every webview using this profile must be closed before calling this function.
-  ///
-  /// ## Platform-specific
-  ///
-  /// - **macOS / iOS**: Removes the app's [`WKWebsiteDataStore`] with this identifier.
-  ///   Available on macOS >= 14 and iOS >= 17.
-  /// - **Windows**: Removes the WebView2 profile from the same data directories [`Self::fetch_profile_identifiers`] looks in.
-  ///   Returns an error if a webview still uses the profile. Closing a webview is asynchronous and WebView2 releases
-  ///   the profile files shortly after, so the removal can fail right after closing the last webview using it,
-  ///   in which case the profile is left untouched and the removal can be retried later.
-  ///
-  /// [`WKWebsiteDataStore`]: https://developer.apple.com/documentation/webkit/wkwebsitedatastore
-  pub async fn remove_profile(&self, profile_identifier: [u8; 16]) -> crate::Result<()> {
-    let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), tauri_runtime::Error>>();
-    let lock: Arc<Mutex<Option<_>>> = Arc::new(Mutex::new(Some(tx)));
-    let runtime_handle = self.runtime_handle.clone();
-    let data_directories = self.profile_data_directories();
-
-    self.run_on_main_thread(move || {
-      let cloned_lock = lock.clone();
-      if let Err(err) =
-        runtime_handle.remove_profile(data_directories, profile_identifier, move |result| {
-          if let Some(tx) = cloned_lock.lock().unwrap().take() {
-            let _ = tx.send(result);
-          }
-        })
-      {
-        if let Some(tx) = lock.lock().unwrap().take() {
-          let _ = tx.send(Err(err));
-        }
-      }
-    })?;
-    rx.await?.map_err(Into::into)
-  }
-
-  /// The data directories where the webview profiles might be stored, only used on Windows.
-  fn profile_data_directories(&self) -> Vec<std::path::PathBuf> {
-    #[cfg(windows)]
-    {
-      let mut data_directories: Vec<_> = self
-        .manager
-        .webview
-        .data_directories
-        .lock()
-        .unwrap()
-        .iter()
-        .cloned()
-        .collect();
-      // the default data directory, see `WebviewManager::prepare_webview`
-      if let Ok(app_local_data_dir) = self.path().app_local_data_dir() {
-        data_directories.push(app_local_data_dir);
-      }
-      data_directories
-    }
-    #[cfg(not(windows))]
-    Vec::new()
-  }
 }
 
 impl<R: Runtime> Clone for AppHandle<R> {
@@ -588,6 +443,45 @@ impl<R: Runtime> AppHandle<R> {
       .runtime_handle
       .run_on_main_thread(f)
       .map_err(Into::into)
+  }
+
+  /// Applies a native UI closure to the window with the given label.
+  ///
+  /// If no window with that label exists yet, a default `900x640` window is
+  /// created first. The closure runs on the main thread; widget callbacks may
+  /// capture the [`AppHandle`] to read or update application state.
+  ///
+  /// ```no_run
+  /// use tauri::Manager;
+  /// # fn demo(app: &tauri::AppHandle) -> tauri::Result<()> {
+  /// app.window("main", |ui| {
+  ///   ui.window_title("My Application");
+  ///   ui.column(|ui| {
+  ///     ui.heading("Welcome");
+  ///     ui.button("Start", || println!("Started"));
+  ///   });
+  /// })?;
+  /// # Ok(())
+  /// # }
+  /// ```
+  pub fn window<L: Into<String>, F: FnOnce(&mut crate::ui::Ui) + Send + 'static>(
+    &self,
+    label: L,
+    f: F,
+  ) -> crate::Result<()> {
+    let label = label.into();
+    if let Some(window) = self.get_webview_window(&label) {
+      return window.ui(f);
+    }
+    let window = crate::webview::WebviewWindowBuilder::new(
+      self,
+      &label,
+      crate::WebviewUrl::App("index.html".into()),
+    )
+    .title("Tauri App")
+    .inner_size(900.0, 640.0)
+    .build()?;
+    window.ui(f)
   }
 
   // TODO: remove in v3 when merging
@@ -854,7 +748,7 @@ impl<R: Runtime> ManagerBase<R> for AppHandle<R> {
 /// The instance of the currently running application.
 ///
 /// This type implements [`Manager`] which allows for manipulation of global application items.
-#[default_runtime(crate::Wry, wry)]
+#[default_runtime(crate::OpenGl, opengl)]
 pub struct App<R: Runtime> {
   runtime: Option<R>,
   setup: Option<SetupHook<R>>,
@@ -908,24 +802,6 @@ impl<R: Runtime> ManagerBase<R> for App<R> {
   #[cfg(target_os = "ios")]
   fn scene_identifier(&self) -> Option<crate::Result<String>> {
     None
-  }
-}
-
-/// APIs specific to the wry runtime.
-#[cfg(feature = "wry")]
-impl App<crate::Wry> {
-  /// Adds a [`tauri_runtime_wry::Plugin`] using its [`tauri_runtime_wry::PluginBuilder`].
-  ///
-  /// # Stability
-  ///
-  /// This API is unstable.
-  pub fn wry_plugin<P: tauri_runtime_wry::PluginBuilder<EventLoopMessage> + Send + 'static>(
-    &mut self,
-    plugin: P,
-  ) where
-    <P as tauri_runtime_wry::PluginBuilder<EventLoopMessage>>::Plugin: Send,
-  {
-    self.handle.runtime_handle.plugin(plugin);
   }
 }
 
@@ -1409,6 +1285,18 @@ impl<R: Runtime> App<R> {
     &self.handle
   }
 
+  /// Applies a native UI closure to the window with the given label, creating
+  /// a default window when it does not exist yet.
+  ///
+  /// See [`AppHandle::window`] for details.
+  pub fn window<L: Into<String>, F: FnOnce(&mut crate::ui::Ui) + Send + 'static>(
+    &self,
+    label: L,
+    f: F,
+  ) -> crate::Result<()> {
+    self.handle.window(label, f)
+  }
+
   /// Whether the application supports multiple windows.
   #[cfg(target_os = "ios")]
   pub fn supports_multiple_windows(&self) -> bool {
@@ -1760,16 +1648,16 @@ pub(crate) struct InvokeInitializationScript<'a> {
 }
 
 /// Make `Wry` the default `Runtime` for `Builder`
-#[cfg(feature = "wry")]
-#[cfg_attr(docsrs, doc(cfg(feature = "wry")))]
-impl Default for Builder<crate::Wry> {
+#[cfg(feature = "opengl")]
+#[cfg_attr(docsrs, doc(cfg(feature = "opengl")))]
+impl Default for Builder<crate::OpenGl> {
   fn default() -> Self {
     Self::new()
   }
 }
 
-#[cfg(not(feature = "wry"))]
-#[cfg_attr(docsrs, doc(cfg(not(feature = "wry"))))]
+#[cfg(not(feature = "opengl"))]
+#[cfg_attr(docsrs, doc(cfg(not(feature = "opengl"))))]
 impl<R: Runtime> Default for Builder<R> {
   fn default() -> Self {
     Self::new()
@@ -3071,10 +2959,10 @@ mod tests {
     crate::test_utils::assert_send::<super::AppHandle>();
     crate::test_utils::assert_sync::<super::AppHandle>();
 
-    #[cfg(feature = "wry")]
+    #[cfg(feature = "opengl")]
     {
-      crate::test_utils::assert_send::<super::AssetResolver<crate::Wry>>();
-      crate::test_utils::assert_sync::<super::AssetResolver<crate::Wry>>();
+      crate::test_utils::assert_send::<super::AssetResolver<crate::OpenGl>>();
+      crate::test_utils::assert_sync::<super::AssetResolver<crate::OpenGl>>();
     }
   }
 }

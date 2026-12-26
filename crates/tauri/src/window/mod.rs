@@ -205,7 +205,7 @@ async fn create_window(app: tauri::AppHandle) {
   "####
   )]
   ///
-  /// [the Webview2 issue]: https://github.com/tauri-apps/wry/issues/583
+  /// [the Webview2 issue]: https://github.com/tauri-apps/OpenGl/issues/583
   pub fn new<L: Into<String>>(manager: &'a M, label: L) -> Self {
     Self {
       manager,
@@ -252,7 +252,7 @@ async fn reopen_window(app: tauri::AppHandle) {
   "####
   )]
   ///
-  /// [the Webview2 issue]: https://github.com/tauri-apps/wry/issues/583
+  /// [the Webview2 issue]: https://github.com/tauri-apps/OpenGl/issues/583
   pub fn from_config(manager: &'a M, config: &WindowConfig) -> crate::Result<Self> {
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut builder = Self {
@@ -653,22 +653,12 @@ impl<'a, R: Runtime, M: Manager<R>> WindowBuilder<'a, R, M> {
       self.window_builder = self.window_builder.owner(parent.hwnd()?);
     }
 
-    #[cfg(any(
-      target_os = "linux",
-      target_os = "dragonfly",
-      target_os = "freebsd",
-      target_os = "netbsd",
-      target_os = "openbsd"
-    ))]
-    {
-      self.window_builder = self.window_builder.transient_for(&parent.gtk_window()?);
-    }
-
     #[cfg(target_os = "macos")]
     {
       self.window_builder = self.window_builder.parent(parent.ns_window()?);
     }
 
+    let _ = parent;
     Ok(self)
   }
 
@@ -726,41 +716,6 @@ impl<'a, R: Runtime, M: Manager<R>> WindowBuilder<'a, R, M> {
   #[must_use]
   pub fn parent_raw(mut self, parent: *mut std::ffi::c_void) -> Self {
     self.window_builder = self.window_builder.parent(parent);
-    self
-  }
-
-  /// Sets the window to be created transient for parent.
-  ///
-  /// See <https://docs.gtk.org/gtk3/method.Window.set_transient_for.html>
-  ///
-  /// **Note:** This is a low level API. See [`Self::parent`] for a higher level wrapper for Tauri windows.
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-  ))]
-  pub fn transient_for(mut self, parent: &Window<R>) -> crate::Result<Self> {
-    self.window_builder = self.window_builder.transient_for(&parent.gtk_window()?);
-    Ok(self)
-  }
-
-  /// Sets the window to be created transient for parent.
-  ///
-  /// See <https://docs.gtk.org/gtk3/method.Window.set_transient_for.html>
-  ///
-  /// **Note:** This is a low level API. See [`Self::parent`] and [`Self::transient_for`] for higher level wrappers for Tauri windows.
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-  ))]
-  #[must_use]
-  pub fn transient_for_raw(mut self, parent: &impl gtk::prelude::IsA<gtk::Window>) -> Self {
-    self.window_builder = self.window_builder.transient_for(parent);
     self
   }
 
@@ -1003,7 +958,7 @@ pub(crate) struct WindowMenu<R: Runtime> {
 ///
 /// This type also implements [`Manager`] which allows you to manage other windows attached to
 /// the same application.
-#[default_runtime(crate::Wry, wry)]
+#[default_runtime(crate::OpenGl, opengl)]
 pub struct Window<R: Runtime> {
   /// The window created by the runtime.
   pub(crate) window: DetachedWindow<EventLoopMessage, R>,
@@ -1162,7 +1117,7 @@ impl<R: Runtime> Window<R> {
   ///   });
   /// ```
   ///
-  /// [the Webview2 issue]: https://github.com/tauri-apps/wry/issues/583
+  /// [the Webview2 issue]: https://github.com/tauri-apps/OpenGl/issues/583
   #[cfg(feature = "unstable")]
   #[cfg_attr(docsrs, doc(cfg(feature = "unstable")))]
   pub fn builder<M: Manager<R>, L: Into<String>>(manager: &M, label: L) -> WindowBuilder<'_, R, M> {
@@ -1231,7 +1186,7 @@ impl<R: Runtime> Window<R> {
   ///   });
   /// ```
   ///
-  /// [the Webview2 issue]: https://github.com/tauri-apps/wry/issues/583
+  /// [the Webview2 issue]: https://github.com/tauri-apps/OpenGl/issues/583
   #[cfg(any(test, all(desktop, feature = "unstable")))]
   #[cfg_attr(docsrs, doc(cfg(all(desktop, feature = "unstable"))))]
   pub fn add_child<P: Into<Position>, S: Into<Size>>(
@@ -1287,6 +1242,26 @@ impl<R: Runtime> Window<R> {
   /// The label of this window.
   pub fn label(&self) -> &str {
     &self.window.label
+  }
+
+  /// Replaces the native UI tree rendered inside this window.
+  ///
+  /// The tree is rendered directly through OpenGL by the native runtime; no
+  /// webview or browser engine is involved.
+  pub fn set_ui(&self, ui: crate::ui::Ui) -> crate::Result<()> {
+    self.window.dispatcher.set_ui(ui).map_err(Into::into)
+  }
+
+  /// Applies a builder closure to this window's native UI tree on the main
+  /// thread. Interaction state (inputs, checks, scroll positions, focus and
+  /// animations) is preserved across rebuilds for widgets with stable ids.
+  pub fn ui<F: FnOnce(&mut crate::ui::Ui) + Send + 'static>(&self, f: F) -> crate::Result<()> {
+    self.window.dispatcher.with_ui(f).map_err(Into::into)
+  }
+
+  /// Requests a redraw of the window's native UI.
+  pub fn request_redraw(&self) -> crate::Result<()> {
+    self.window.dispatcher.request_redraw().map_err(Into::into)
   }
 
   /// Registers a window event listener.
@@ -1404,18 +1379,6 @@ tauri::Builder::default()
 
         let _ = unsafe { menu_.inner().init_for_hwnd_with_theme(hwnd.0 as _, theme) };
       }
-      #[cfg(any(
-        target_os = "linux",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd"
-      ))]
-      if let (Ok(gtk_window), Ok(gtk_box)) = (window.gtk_window(), window.default_vbox()) {
-        let _ = menu_
-          .inner()
-          .init_for_gtk_window(&gtk_window, Some(&gtk_box));
-      }
     })?;
 
     self.menu_lock().replace(WindowMenu {
@@ -1445,16 +1408,6 @@ tauri::Builder::default()
         if let Ok(hwnd) = window.hwnd() {
           let _ = unsafe { menu.inner().remove_for_hwnd(hwnd.0 as _) };
         }
-        #[cfg(any(
-          target_os = "linux",
-          target_os = "dragonfly",
-          target_os = "freebsd",
-          target_os = "netbsd",
-          target_os = "openbsd"
-        ))]
-        if let Ok(gtk_window) = window.gtk_window() {
-          let _ = menu.inner().remove_for_gtk_window(&gtk_window);
-        }
       })?;
     }
 
@@ -1481,16 +1434,6 @@ tauri::Builder::default()
         if let Ok(hwnd) = window.hwnd() {
           let _ = unsafe { menu_.inner().hide_for_hwnd(hwnd.0 as _) };
         }
-        #[cfg(any(
-          target_os = "linux",
-          target_os = "dragonfly",
-          target_os = "freebsd",
-          target_os = "netbsd",
-          target_os = "openbsd"
-        ))]
-        if let Ok(gtk_window) = window.gtk_window() {
-          let _ = menu_.inner().hide_for_gtk_window(&gtk_window);
-        }
       })?;
     }
 
@@ -1512,16 +1455,6 @@ tauri::Builder::default()
         #[cfg(windows)]
         if let Ok(hwnd) = window.hwnd() {
           let _ = unsafe { menu_.inner().show_for_hwnd(hwnd.0 as _) };
-        }
-        #[cfg(any(
-          target_os = "linux",
-          target_os = "dragonfly",
-          target_os = "freebsd",
-          target_os = "netbsd",
-          target_os = "openbsd"
-        ))]
-        if let Ok(gtk_window) = window.gtk_window() {
-          let _ = menu_.inner().show_for_gtk_window(&gtk_window);
         }
       })?;
     }
@@ -1545,16 +1478,6 @@ tauri::Builder::default()
         #[cfg(windows)]
         if let Ok(hwnd) = window.hwnd() {
           let _ = tx.send(unsafe { menu_.inner().is_visible_on_hwnd(hwnd.0 as _) });
-        }
-        #[cfg(any(
-          target_os = "linux",
-          target_os = "dragonfly",
-          target_os = "freebsd",
-          target_os = "netbsd",
-          target_os = "openbsd"
-        ))]
-        if let Ok(gtk_window) = window.gtk_window() {
-          let _ = tx.send(menu_.inner().is_visible_on_gtk_window(&gtk_window));
         }
       })?;
 
@@ -1792,34 +1715,6 @@ impl<R: Runtime> Window<R> {
           Err(crate::Error::InvalidWindowHandle)
         }
       })
-  }
-
-  /// Returns the `ApplicationWindow` from gtk crate that is used by this window.
-  ///
-  /// Note that this type can only be used on the main thread.
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-  ))]
-  pub fn gtk_window(&self) -> crate::Result<gtk::ApplicationWindow> {
-    self.window.dispatcher.gtk_window().map_err(Into::into)
-  }
-
-  /// Returns the vertical [`gtk::Box`] that is added by default as the sole child of this window.
-  ///
-  /// Note that this type can only be used on the main thread.
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-  ))]
-  pub fn default_vbox(&self) -> crate::Result<gtk::Box> {
-    self.window.dispatcher.default_vbox().map_err(Into::into)
   }
 
   /// Returns the name of the Android activity associated with this window.

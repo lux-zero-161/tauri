@@ -5,17 +5,20 @@
 //! Window builder state and conversion to winit window attributes.
 
 use tauri_runtime::{
+  Icon,
   dpi::{PixelUnit, Size},
   window::{WindowBuilder, WindowBuilderBase, WindowSizeConstraints},
-  Icon,
 };
 use tauri_utils::{
-  config::{Color, WindowConfig},
   Theme,
+  config::{Color, WindowConfig},
 };
 use winit::{
   dpi::{LogicalPosition as WinitLogicalPosition, LogicalSize as WinitLogicalSize},
-  window::{Fullscreen, Icon as WinitIcon, Theme as WinitTheme, Window, WindowAttributes, WindowButtons, WindowLevel},
+  window::{
+    Fullscreen, Icon as WinitIcon, Theme as WinitTheme, Window, WindowAttributes, WindowButtons,
+    WindowLevel,
+  },
 };
 
 /// Converts a Tauri theme into a winit theme.
@@ -253,10 +256,7 @@ impl WindowBuilder for WindowBuilderWrapper {
     builder.window_classname = config.window_classname.clone();
     builder.no_redirection_bitmap = config.no_redirection_bitmap;
     builder.title_bar_style = Some(config.title_bar_style);
-    builder.traffic_light_position = config
-      .traffic_light_position
-      .as_ref()
-      .map(|p| (p.x, p.y));
+    builder.traffic_light_position = config.traffic_light_position.as_ref().map(|p| (p.x, p.y));
     builder.hidden_title = config.hidden_title;
     builder.prevent_overflow = config.prevent_overflow.is_some();
     builder.tabbing_identifier = config.tabbing_identifier.clone();
@@ -298,16 +298,10 @@ impl WindowBuilder for WindowBuilderWrapper {
     let (min_w, min_h) = (px(constraints.min_width), px(constraints.min_height));
     let (max_w, max_h) = (px(constraints.max_width), px(constraints.max_height));
     if min_w.is_some() || min_h.is_some() {
-      self.min_size = Some((
-        min_w.unwrap_or(0.0),
-        min_h.unwrap_or(0.0),
-      ));
+      self.min_size = Some((min_w.unwrap_or(0.0), min_h.unwrap_or(0.0)));
     }
     if max_w.is_some() || max_h.is_some() {
-      self.max_size = Some((
-        max_w.unwrap_or(f64::MAX),
-        max_h.unwrap_or(f64::MAX),
-      ));
+      self.max_size = Some((max_w.unwrap_or(f64::MAX), max_h.unwrap_or(f64::MAX)));
     }
     self
   }
@@ -500,4 +494,64 @@ impl WindowBuilder for WindowBuilderWrapper {
   }
 }
 
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use tauri_runtime::window::WindowBuilder;
+  use winit::dpi::Size as WinitDpiSize;
 
+  #[test]
+  fn default_builder_converts_to_window_attributes() {
+    let builder = WindowBuilderWrapper::default()
+      .title("Native Window")
+      .inner_size(640.0, 480.0)
+      .resizable(false)
+      .decorations(false)
+      .always_on_top(true)
+      .position(12.0, 34.0);
+    let attrs = builder.to_window_attributes(None);
+    assert_eq!(attrs.title, "Native Window");
+    assert!(matches!(
+      attrs.inner_size,
+      Some(WinitDpiSize::Logical(size)) if size.width == 640.0 && size.height == 480.0
+    ));
+    assert!(!attrs.resizable);
+    assert!(!attrs.decorations);
+    assert_eq!(attrs.window_level, WindowLevel::AlwaysOnTop);
+  }
+
+  #[test]
+  fn builder_tracks_theme_icon_and_buttons() {
+    let icon = Icon {
+      rgba: std::borrow::Cow::Owned(vec![255, 0, 0, 255]),
+      width: 1,
+      height: 1,
+    };
+    let builder = WindowBuilderWrapper::default()
+      .theme(Some(Theme::Light))
+      .icon(icon)
+      .expect("icon accepted")
+      .closable(false)
+      .maximizable(false)
+      .minimizable(false);
+    assert_eq!(builder.get_theme(), Some(Theme::Light));
+    assert!(builder.has_icon());
+    let attrs = builder.to_window_attributes(None);
+    assert_eq!(attrs.preferred_theme, Some(WinitTheme::Light));
+    assert_eq!(attrs.enabled_buttons, WindowButtons::empty());
+    assert!(attrs.window_icon.is_some());
+  }
+
+  #[test]
+  fn window_size_constraints_update_min_and_max() {
+    let constraints = WindowSizeConstraints {
+      min_width: Some(tauri_runtime::dpi::PixelUnit::Logical(100.0.into())),
+      min_height: Some(tauri_runtime::dpi::PixelUnit::Physical(80.into())),
+      max_width: Some(tauri_runtime::dpi::PixelUnit::Logical(1200.0.into())),
+      max_height: None,
+    };
+    let builder = WindowBuilderWrapper::default().inner_size_constraints(constraints);
+    assert_eq!(builder.min_size, Some((100.0, 80.0)));
+    assert_eq!(builder.max_size, Some((1200.0, f64::MAX)));
+  }
+}

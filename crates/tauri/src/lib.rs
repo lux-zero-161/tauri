@@ -10,7 +10,9 @@
 //!
 //! The following are a list of [Cargo features](https://doc.rust-lang.org/stable/cargo/reference/manifest.html#the-features-section) that can be enabled or disabled:
 //!
-//! - **wry** *(enabled by default)*: Enables the [wry](https://github.com/tauri-apps/wry) runtime. Only disable it if you want a custom runtime.
+//! - **opengl** *(enabled by default)*: Enables the native OpenGL runtime and the
+//!   [`ui`] engine. This fork of Tauri has no WebView; interfaces are built with Rust
+//!   widgets and rendered directly through OpenGL 3.3 Core.
 //! - **common-controls-v6** *(enabled by default)*: Enables [Common Controls v6](https://learn.microsoft.com/en-us/windows/win32/controls/common-control-versions) support on Windows, mainly for the predefined `about` menu item.
 //! - **x11** *(enabled by default)*: Enables X11 support. Disable this if you only target Wayland.
 //! - **dbus** *(enabled by default)*: Enables dbus dependency for theme support on Linux. Disable this if you do not need theme support or don't want to build the dbus rust crate. The WebView dependencies use dbus either way.
@@ -127,72 +129,17 @@ pub use tauri_utils as utils;
 
 pub use http;
 
-/// A Tauri [`Runtime`] wrapper around wry.
-#[cfg(feature = "wry")]
-#[cfg_attr(docsrs, doc(cfg(feature = "wry")))]
-pub type Wry = tauri_runtime_wry::Wry<EventLoopMessage>;
-/// A Tauri [`RuntimeHandle`] wrapper around wry.
-#[cfg(feature = "wry")]
-#[cfg_attr(docsrs, doc(cfg(feature = "wry")))]
-pub type WryHandle = tauri_runtime_wry::WryHandle<EventLoopMessage>;
+/// A Tauri [`Runtime`] using native OpenGL rendering.
+#[cfg(feature = "opengl")]
+#[cfg_attr(docsrs, doc(cfg(feature = "opengl")))]
+pub type OpenGl = tauri_runtime_opengl::OpenGl<EventLoopMessage>;
+/// A Tauri [`RuntimeHandle`] for the native OpenGL runtime.
+#[cfg(feature = "opengl")]
+#[cfg_attr(docsrs, doc(cfg(feature = "opengl")))]
+pub type OpenGlHandle = tauri_runtime_opengl::OpenGlHandle<EventLoopMessage>;
 
-#[cfg(all(feature = "wry", target_os = "android"))]
-#[cfg_attr(docsrs, doc(cfg(all(feature = "wry", target_os = "android"))))]
-#[doc(hidden)]
-#[macro_export]
-macro_rules! android_binding {
-  ($domain:ident, $app_name:ident, $main:ident, $wry:path) => {
-    use $wry::{
-      android_setup,
-      prelude::{JClass, JNIEnv, JString},
-    };
-
-    ::tauri::wry::android_binding!($domain, $app_name, $wry);
-
-    ::tauri::tao::android_binding!($domain, $app_name, Rust, android_setup, $main, ::tauri::tao);
-
-    // be careful when renaming this, the `Java_app_tauri_plugin_PluginManager_handlePluginResponse` symbol is checked by the CLI
-    ::tauri::tao::platform::android::prelude::android_fn!(
-      app_tauri,
-      plugin,
-      PluginManager,
-      handlePluginResponse,
-      [i32, JString, JString],
-    );
-    ::tauri::tao::platform::android::prelude::android_fn!(
-      app_tauri,
-      plugin,
-      PluginManager,
-      sendChannelData,
-      [i64, JString],
-    );
-
-    // this function is a glue between PluginManager.kt > handlePluginResponse and Rust
-    #[allow(non_snake_case)]
-    pub fn handlePluginResponse(
-      mut env: JNIEnv,
-      _: JClass,
-      id: i32,
-      success: JString,
-      error: JString,
-    ) {
-      ::tauri::handle_android_plugin_response(&mut env, id, success, error);
-    }
-
-    // this function is a glue between PluginManager.kt > sendChannelData and Rust
-    #[allow(non_snake_case)]
-    pub fn sendChannelData(mut env: JNIEnv, _: JClass, id: i64, data: JString) {
-      ::tauri::send_channel_data(&mut env, id, data);
-    }
-  };
-}
-
-#[cfg(all(feature = "wry", target_os = "android"))]
-#[doc(hidden)]
-pub use plugin::mobile::{handle_android_plugin_response, send_channel_data};
-#[cfg(all(feature = "wry", target_os = "android"))]
-#[doc(hidden)]
-pub use tauri_runtime_wry::{tao, wry};
+/// Native UI engine: widgets, layout, input handling and OpenGL rendering.
+pub use tauri_ui as ui;
 
 /// A task to run on the main thread.
 pub type SyncTask = Box<dyn FnOnce() + Send>;
@@ -205,10 +152,6 @@ use std::{
   sync::MutexGuard,
 };
 use utils::assets::{AssetKey, CspHash, EmbeddedAssets};
-
-#[cfg(feature = "wry")]
-#[cfg_attr(docsrs, doc(cfg(feature = "wry")))]
-pub use tauri_runtime_wry::webview_version;
 
 #[cfg(target_os = "macos")]
 #[cfg_attr(docsrs, doc(cfg(target_os = "macos")))]
@@ -356,7 +299,7 @@ impl<R: Runtime> Assets<R> for EmbeddedAssets {
 /// # Stability
 /// This is the output of the [`generate_context`] macro, and is not considered part of the stable API.
 /// Unless you know what you are doing and are prepared for this type to have breaking changes, do not create it yourself.
-#[tauri_macros::default_runtime(Wry, wry)]
+#[tauri_macros::default_runtime(OpenGl, opengl)]
 pub struct Context<R: Runtime> {
   pub(crate) config: Config,
   #[cfg(dev)]

@@ -184,7 +184,7 @@ impl Asset {
   }
 }
 
-#[default_runtime(crate::Wry, wry)]
+#[default_runtime(crate::OpenGl, opengl)]
 pub struct AppManager<R: Runtime> {
   pub runtime_authority: Mutex<RuntimeAuthority>,
   pub window: window::WindowManager<R>,
@@ -353,7 +353,7 @@ impl<R: Runtime> AppManager<R> {
   }
 
   /// The `tauri` custom protocol URL we use to serve the embedded assets.
-  /// Returns `tauri://localhost/` or its `wry` workaround URL `http://tauri.localhost/`/`https://tauri.localhost/`,
+  /// Returns `tauri://localhost/` or its `OpenGl` workaround URL `http://tauri.localhost/`/`https://tauri.localhost/`,
   /// or `https://<androidTauriProtocolHostname>/` on Android when `app > androidTauriProtocolHostname` is set.
   pub(crate) fn tauri_protocol_url(&self, https: bool) -> Cow<'_, Url> {
     match &self.custom_app_origin {
@@ -776,8 +776,8 @@ mod test {
   };
 
   use crate::{
-    App, Emitter, Listener, Manager, StateManager, Webview, WebviewWindow, WebviewWindowBuilder,
-    Window, Wry,
+    App, Emitter, Listener, Manager, OpenGl, StateManager, Webview, WebviewWindow,
+    WebviewWindowBuilder, Window,
     event::EventTarget,
     generate_context,
     plugin::PluginStore,
@@ -801,7 +801,7 @@ mod test {
   #[test]
   fn check_get_url() {
     let context = generate_context!("test/fixture/src-tauri/tauri.conf.json", crate, test = true);
-    let manager: AppManager<Wry> = AppManager::with_handlers(
+    let manager: AppManager<OpenGl> = AppManager::with_handlers(
       context,
       PluginStore::default(),
       Box::new(|_| false),

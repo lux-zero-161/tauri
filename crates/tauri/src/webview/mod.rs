@@ -149,93 +149,22 @@ pub struct InvokeRequest {
   pub invoke_key: String,
 }
 
-/// The platform webview handle. Accessed with [`Webview#method.with_webview`];
-#[cfg(feature = "wry")]
-#[cfg_attr(docsrs, doc(cfg(feature = "wry")))]
-pub struct PlatformWebview(tauri_runtime_wry::Webview);
+/// Handle to the native UI surface passed to `with_webview` closures.
+#[cfg(feature = "opengl")]
+#[cfg_attr(docsrs, doc(cfg(feature = "opengl")))]
+#[derive(Clone, Debug)]
+pub struct PlatformWebview(tauri_runtime_opengl::NativeWebview);
 
-#[cfg(feature = "wry")]
+#[cfg(feature = "opengl")]
 impl PlatformWebview {
-  /// Returns [`webkit2gtk::WebView`] handle.
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-  ))]
-  #[cfg_attr(
-    docsrs,
-    doc(cfg(any(
-      target_os = "linux",
-      target_os = "dragonfly",
-      target_os = "freebsd",
-      target_os = "netbsd",
-      target_os = "openbsd"
-    )))
-  )]
-  pub fn inner(&self) -> webkit2gtk::WebView {
-    self.0.clone()
+  /// The window that owns this native UI surface.
+  pub fn window_id(&self) -> tauri_runtime::window::WindowId {
+    self.0.window_id
   }
 
-  /// Returns the WebView2 controller.
-  #[cfg(windows)]
-  #[cfg_attr(docsrs, doc(cfg(windows)))]
-  pub fn controller(
-    &self,
-  ) -> webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller {
-    self.0.controller.clone()
-  }
-
-  /// Returns the WebView2 environment.
-  #[cfg(windows)]
-  #[cfg_attr(docsrs, doc(cfg(windows)))]
-  pub fn environment(
-    &self,
-  ) -> webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment {
-    self.0.environment.clone()
-  }
-
-  /// Returns the [WKWebView] handle.
-  ///
-  /// [WKWebView]: https://developer.apple.com/documentation/webkit/wkwebview
-  #[cfg(any(target_os = "macos", target_os = "ios"))]
-  #[cfg_attr(docsrs, doc(cfg(any(target_os = "macos", target_os = "ios"))))]
-  pub fn inner(&self) -> *mut std::ffi::c_void {
-    self.0.webview
-  }
-
-  /// Returns WKWebView [controller] handle.
-  ///
-  /// [controller]: https://developer.apple.com/documentation/webkit/wkusercontentcontroller
-  #[cfg(any(target_os = "macos", target_os = "ios"))]
-  #[cfg_attr(docsrs, doc(cfg(any(target_os = "macos", target_os = "ios"))))]
-  pub fn controller(&self) -> *mut std::ffi::c_void {
-    self.0.manager
-  }
-
-  /// Returns [NSWindow] associated with the WKWebView webview.
-  ///
-  /// [NSWindow]: https://developer.apple.com/documentation/appkit/nswindow
-  #[cfg(target_os = "macos")]
-  #[cfg_attr(docsrs, doc(cfg(target_os = "macos")))]
-  pub fn ns_window(&self) -> *mut std::ffi::c_void {
-    self.0.ns_window
-  }
-
-  /// Returns [UIViewController] used by the WKWebView webview NSWindow.
-  ///
-  /// [UIViewController]: https://developer.apple.com/documentation/uikit/uiviewcontroller
-  #[cfg(target_os = "ios")]
-  #[cfg_attr(docsrs, doc(cfg(target_os = "ios")))]
-  pub fn view_controller(&self) -> *mut std::ffi::c_void {
-    self.0.view_controller
-  }
-
-  /// Returns handle for JNI execution.
-  #[cfg(target_os = "android")]
-  pub fn jni_handle(&self) -> tauri_runtime_wry::wry::JniHandle {
-    self.0
+  /// The webview label.
+  pub fn label(&self) -> &str {
+    &self.0.label
   }
 }
 
@@ -445,7 +374,7 @@ async fn create_window(app: tauri::AppHandle) {
   "####
   )]
   ///
-  /// [the Webview2 issue]: https://github.com/tauri-apps/wry/issues/583
+  /// [the Webview2 issue]: https://github.com/tauri-apps/OpenGl/issues/583
   pub fn new<L: Into<String>>(label: L, url: WebviewUrl) -> Self {
     Self {
       label: label.into(),
@@ -496,7 +425,7 @@ async fn create_window(app: tauri::AppHandle) {
   "####
   )]
   ///
-  /// [the Webview2 issue]: https://github.com/tauri-apps/wry/issues/583
+  /// [the Webview2 issue]: https://github.com/tauri-apps/OpenGl/issues/583
   pub fn from_config(config: &WindowConfig) -> Self {
     let mut config = config.to_owned();
 
@@ -1135,10 +1064,10 @@ fn main() {
   ///
   /// Webview instances with different browser arguments must also have different [data directories](Self::data_directory).
   ///
-  /// By default wry passes `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`
+  /// By default OpenGl passes `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`
   /// so if you use this method, you also need to disable these components by yourself if you want.
   ///
-  /// Setting this prevents wry from automatically adding the proxy argument for
+  /// Setting this prevents OpenGl from automatically adding the proxy argument for
   /// [`proxy_url`](Self::proxy_url); include `--proxy-server=<url>` in the arguments if you need a proxy.
   #[must_use]
   pub fn additional_browser_args(mut self, additional_args: &str) -> Self {
@@ -1361,7 +1290,7 @@ fn main() {
   /// ## Platform-specific
   ///
   /// - macOS: This will call private functions on **macOS**
-  /// - Android: Open `chrome://inspect/#devices` in Chrome to get the devtools window. Wry's `WebView` devtools API isn't supported on Android.
+  /// - Android: Open `chrome://inspect/#devices` in Chrome to get the devtools window. OpenGl's `WebView` devtools API isn't supported on Android.
   /// - iOS: Open Safari > Develop > [Your Device Name] > [Your WebView] to get the devtools window.
   #[must_use]
   pub fn devtools(mut self, enabled: bool) -> Self {
@@ -1554,52 +1483,10 @@ fn main() {
       ));
     self
   }
-
-  /// Set the environment for the webview.
-  /// Useful if you need to share the same environment, for instance when using the [`Self::on_new_window`].
-  #[cfg(all(feature = "wry", windows))]
-  pub fn with_environment(
-    mut self,
-    environment: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment,
-  ) -> Self {
-    self.webview_attributes.environment.replace(environment);
-    self
-  }
-
-  /// Creates a new webview sharing the same web process with the provided webview.
-  /// Useful if you need to link a webview to another, for instance when using the [`Self::on_new_window`].
-  #[cfg(all(
-    feature = "wry",
-    any(
-      target_os = "linux",
-      target_os = "dragonfly",
-      target_os = "freebsd",
-      target_os = "netbsd",
-      target_os = "openbsd",
-    )
-  ))]
-  pub fn with_related_view(mut self, related_view: webkit2gtk::WebView) -> Self {
-    self.webview_attributes.related_view.replace(related_view);
-    self
-  }
-
-  /// Set the webview configuration.
-  /// Useful if you need to share the use a predefined webview configuration, for instance when using the [`Self::on_new_window`].
-  #[cfg(target_os = "macos")]
-  pub fn with_webview_configuration(
-    mut self,
-    webview_configuration: objc2::rc::Retained<objc2_web_kit::WKWebViewConfiguration>,
-  ) -> Self {
-    self
-      .webview_attributes
-      .webview_configuration
-      .replace(webview_configuration);
-    self
-  }
 }
 
 /// Webview.
-#[default_runtime(crate::Wry, wry)]
+#[default_runtime(crate::OpenGl, opengl)]
 pub struct Webview<R: Runtime> {
   pub(crate) window: Arc<Mutex<Window<R>>>,
   /// The webview created by the runtime.
@@ -1701,6 +1588,22 @@ impl<R: Runtime> Webview<R> {
     &self.webview.label
   }
 
+  /// Replaces the native UI tree rendered inside this window.
+  pub fn set_ui(&self, ui: crate::ui::Ui) -> crate::Result<()> {
+    self.window.lock().unwrap().set_ui(ui)
+  }
+
+  /// Applies a builder closure to the native UI tree of this webview's window
+  /// on the main thread.
+  pub fn ui<F: FnOnce(&mut crate::ui::Ui) + Send + 'static>(&self, f: F) -> crate::Result<()> {
+    self.window.lock().unwrap().ui(f)
+  }
+
+  /// Requests a redraw of the native UI.
+  pub fn request_redraw(&self) -> crate::Result<()> {
+    self.window.lock().unwrap().request_redraw()
+  }
+
   /// Whether the webview was configured to use the HTTPS scheme or not.
   pub(crate) fn use_https_scheme(&self) -> bool {
     self.use_https_scheme
@@ -1796,7 +1699,7 @@ impl<R: Runtime> Webview<R> {
 #[cfg(desktop)]
 impl<R: Runtime> Webview<R> {
   /// Opens the dialog to prints the contents of the webview.
-  /// Currently only supported on macOS on `wry`.
+  /// Currently only supported on macOS on `OpenGl`.
   /// `window.print()` works on all platforms.
   pub fn print(&self) -> crate::Result<()> {
     self.webview.dispatcher.print().map_err(Into::into)
@@ -2023,8 +1926,8 @@ tauri::Builder::default()
 ```
   "####
   )]
-  #[cfg(feature = "wry")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "wry")))]
+  #[cfg(feature = "opengl")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "opengl")))]
   pub fn with_webview<F: FnOnce(PlatformWebview) + Send + 'static>(
     &self,
     f: F,
@@ -2624,7 +2527,7 @@ tauri::Builder::default()
   ///
   /// - **Android**: Unsupported, always returns an empty [`Vec`].
   ///
-  /// [the Webview2 issue]: https://github.com/tauri-apps/wry/issues/583
+  /// [the Webview2 issue]: https://github.com/tauri-apps/OpenGl/issues/583
   pub fn cookies(&self) -> crate::Result<Vec<Cookie<'static>>> {
     self.webview.dispatcher.cookies().map_err(Into::into)
   }
@@ -2935,7 +2838,7 @@ mod tests {
     #[cfg(any(windows, target_os = "android"))]
     {
       assert!(webview.is_local_url(&Url::parse("http://tauri.localhost/").unwrap()));
-      // wry doesn't serve the other scheme, it reaches whatever listens on loopback
+      // OpenGl doesn't serve the other scheme, it reaches whatever listens on loopback
       assert!(!webview.is_local_url(&Url::parse("https://tauri.localhost/").unwrap()));
 
       let https = crate::WebviewWindowBuilder::new(
@@ -2976,7 +2879,7 @@ mod tests {
     // Legitimate Windows custom protocol URL
     assert!(webview.is_local_url(&url("http://myproto.localhost/")));
 
-    // The scheme the webview doesn't use is not served by wry — must NOT be local.
+    // The scheme the webview doesn't use is not served by OpenGl — must NOT be local.
     assert!(!webview.is_local_url(&url("https://myproto.localhost/")));
 
     // Attacker domain that starts with a registered protocol name — must NOT be local.
@@ -3110,7 +3013,7 @@ mod tests {
 
     assert!(webview.is_local_url(&url("https://app.example.com/")));
     assert!(webview.is_local_url(&url("https://APP.example.com:443/index.html?q=1#top")));
-    // userinfo is not part of the origin, wry answers such requests with 403 Forbidden
+    // userinfo is not part of the origin, OpenGl answers such requests with 403 Forbidden
     assert!(webview.is_local_url(&url("https://user@app.example.com/")));
     // other protocols keep their `http(s)://<protocol>.localhost` URLs
     #[cfg(any(windows, target_os = "android"))]

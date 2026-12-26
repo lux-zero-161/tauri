@@ -101,7 +101,7 @@ pub fn send_channel_data(
 
 impl<R: Runtime, C: DeserializeOwned> PluginApi<R, C> {
   /// Registers an iOS plugin.
-  #[cfg(all(target_os = "ios", feature = "wry"))]
+  #[cfg(all(target_os = "ios", feature = "opengl"))]
   pub fn register_ios_plugin(
     &self,
     init_fn: unsafe fn() -> *const std::ffi::c_void,
@@ -282,7 +282,7 @@ pub(crate) fn run_command<R: Runtime, C: AsRef<str>, F: FnOnce(PluginResponse) +
     serde_json::to_string(&payload).map_err(PluginInvokeError::CannotSerializePayload)?;
   let guard = PendingCallGuard::new(handler);
 
-  #[cfg(feature = "wry")]
+  #[cfg(feature = "opengl")]
   if let Some(webview) = _origin {
     // Dropping the closure on dispatch failure lets the guard reject the call.
     let _ = webview.with_webview(move |w| {
@@ -451,7 +451,7 @@ pub(crate) fn run_command<R: Runtime, C: AsRef<str>, F: FnOnce(PluginResponse) +
     }
   };
 
-  #[cfg(feature = "wry")]
+  #[cfg(feature = "opengl")]
   if let Some(webview) = origin {
     // Dropping the closure on dispatch failure lets the guard reject the call.
     let _ = webview.with_webview(move |w| {
@@ -480,7 +480,7 @@ pub(crate) fn run_command<R: Runtime, C: AsRef<str>, F: FnOnce(PluginResponse) +
   Ok(())
 }
 
-#[cfg(feature = "wry")]
+#[cfg(feature = "opengl")]
 impl<R: Runtime> PluginHandle<R> {
   /// Executes the given mobile command on behalf of the given webview.
   ///

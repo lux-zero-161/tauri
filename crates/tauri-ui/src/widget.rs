@@ -582,23 +582,27 @@ impl std::fmt::Debug for WidgetKind {
         .finish(),
       Self::Separator => write!(f, "Separator"),
       Self::Label {
-        text,
-        size,
-        weight,
-        ..
+        text, size, weight, ..
       } => f
         .debug_struct("Label")
         .field("text", text)
         .field("size", size)
         .field("weight", weight)
         .finish(),
-      Self::Button { label, kind, enabled, .. } => f
+      Self::Button {
+        label,
+        kind,
+        enabled,
+        ..
+      } => f
         .debug_struct("Button")
         .field("label", label)
         .field("kind", kind)
         .field("enabled", enabled)
         .finish(),
-      Self::TextInput { bound, placeholder, .. } => f
+      Self::TextInput {
+        bound, placeholder, ..
+      } => f
         .debug_struct("TextInput")
         .field("bound", bound)
         .field("placeholder", placeholder)
@@ -608,18 +612,31 @@ impl std::fmt::Debug for WidgetKind {
         .field("label", label)
         .field("bound", bound)
         .finish(),
-      Self::Radio { group, label, bound_selected, .. } => f
+      Self::Radio {
+        group,
+        label,
+        bound_selected,
+        ..
+      } => f
         .debug_struct("Radio")
         .field("group", group)
         .field("label", label)
         .field("bound_selected", bound_selected)
         .finish(),
-      Self::Dropdown { options, bound_selected, .. } => f
+      Self::Dropdown {
+        options,
+        bound_selected,
+        ..
+      } => f
         .debug_struct("Dropdown")
         .field("options", options)
         .field("bound_selected", bound_selected)
         .finish(),
-      Self::Image { source, width, height } => f
+      Self::Image {
+        source,
+        width,
+        height,
+      } => f
         .debug_struct("Image")
         .field("source", source)
         .field("width", width)
@@ -705,7 +722,11 @@ impl WidgetKind {
   pub(crate) fn is_focusable(&self) -> bool {
     matches!(
       self,
-      Self::TextInput { .. } | Self::Button { .. } | Self::Checkbox { .. } | Self::Radio { .. } | Self::Dropdown { .. }
+      Self::TextInput { .. }
+        | Self::Button { .. }
+        | Self::Checkbox { .. }
+        | Self::Radio { .. }
+        | Self::Dropdown { .. }
     )
   }
 }

@@ -23,30 +23,30 @@ use std::{
   fmt,
   marker::PhantomData,
   sync::{
+    Arc,
     atomic::{AtomicU32, Ordering},
-    mpsc, Arc,
+    mpsc,
   },
   thread::ThreadId,
 };
 
+use app::AppHandler;
 use raw_window_handle::{DisplayHandle, HandleError, RawDisplayHandle, RawWindowHandle};
 use tauri_runtime::{
+  DeviceEventFilter, Error, EventLoopProxy, Result, RunEvent, Runtime, RuntimeHandle, UserEvent,
   dpi::{PhysicalPosition, PhysicalSize},
   monitor::Monitor,
   webview::{DetachedWebview, PendingWebview},
   window::{DetachedWindow, PendingWindow, RawWindow, WindowId},
-  DeviceEventFilter, Error, EventLoopProxy, Result, RunEvent, Runtime, RuntimeHandle,
-  UserEvent,
 };
 use tauri_utils::Theme;
 use winit::{
   event_loop::{ActiveEventLoop, EventLoop},
   monitor::MonitorHandle,
 };
-use app::AppHandler;
 
-pub(crate) use window::{MainThreadState, WindowEntry};
 pub use builder::WindowBuilderWrapper;
+pub(crate) use window::{MainThreadState, WindowEntry};
 pub use window::{NativeWebview, OpenGlWebviewDispatcher, WindowDispatcher};
 
 /// Converts a winit monitor into a Tauri monitor descriptor.
@@ -65,11 +65,7 @@ pub(crate) fn monitor_from_winit(monitor: MonitorHandle) -> Monitor {
   }
 }
 
-pub(crate) fn monitor_from_point(
-  event_loop: &ActiveEventLoop,
-  x: f64,
-  y: f64,
-) -> Option<Monitor> {
+pub(crate) fn monitor_from_point(event_loop: &ActiveEventLoop, x: f64, y: f64) -> Option<Monitor> {
   event_loop
     .available_monitors()
     .find(|monitor| {
@@ -97,9 +93,8 @@ unsafe impl Sync for SendRawWindowHandle {}
 
 /// Task executed on the event loop thread with access to the active event loop,
 /// runtime context and main-thread state.
-pub(crate) type TaskFn<T> = Box<
-  dyn FnOnce(&ActiveEventLoop, &Context<T>, &MainThreadState<T>) + Send + 'static,
->;
+pub(crate) type TaskFn<T> =
+  Box<dyn FnOnce(&ActiveEventLoop, &Context<T>, &MainThreadState<T>) + Send + 'static>;
 
 /// Internal messages sent to the winit event loop.
 pub(crate) enum Message<T: UserEvent> {
@@ -182,9 +177,11 @@ impl<T: UserEvent> Context<T> {
     let (tx, rx) = mpsc::sync_channel(1);
     self
       .proxy
-      .send_event(Message::Task(Box::new(move |event_loop, context, state| {
-        let _ = tx.send(f(event_loop, context, state));
-      })))
+      .send_event(Message::Task(Box::new(
+        move |event_loop, context, state| {
+          let _ = tx.send(f(event_loop, context, state));
+        },
+      )))
       .map_err(|_| Error::EventLoopClosed)?;
     rx.recv().map_err(|_| Error::FailedToReceiveMessage)
   }
@@ -459,7 +456,10 @@ impl<T: UserEvent> Runtime<T> for OpenGl<T> {
     self.context.request(|_, _, state| {
       state
         .first_window()
-        .and_then(|entry| { let pos = entry.borrow().cursor_pos; Some(PhysicalPosition::new(pos.0, pos.1)) })
+        .and_then(|entry| {
+          let pos = entry.borrow().cursor_pos;
+          Some(PhysicalPosition::new(pos.0, pos.1))
+        })
         .ok_or(Error::FailedToGetCursorPosition)
     })?
   }
@@ -549,7 +549,10 @@ impl<T: UserEvent> RuntimeHandle<T> for OpenGlHandle<T> {
   }
 
   #[cfg(target_os = "macos")]
-  fn set_activation_policy(&self, _activation_policy: tauri_runtime::ActivationPolicy) -> Result<()> {
+  fn set_activation_policy(
+    &self,
+    _activation_policy: tauri_runtime::ActivationPolicy,
+  ) -> Result<()> {
     Ok(())
   }
 
@@ -618,7 +621,10 @@ impl<T: UserEvent> RuntimeHandle<T> for OpenGlHandle<T> {
     self.context.request(|_, _, state| {
       state
         .first_window()
-        .and_then(|entry| { let pos = entry.borrow().cursor_pos; Some(PhysicalPosition::new(pos.0, pos.1)) })
+        .and_then(|entry| {
+          let pos = entry.borrow().cursor_pos;
+          Some(PhysicalPosition::new(pos.0, pos.1))
+        })
         .ok_or(Error::FailedToGetCursorPosition)
     })?
   }
@@ -663,5 +669,3 @@ impl<T: UserEvent> RuntimeHandle<T> for OpenGlHandle<T> {
     unimplemented!("the native OpenGL runtime does not support Android")
   }
 }
-
-
