@@ -78,6 +78,21 @@ void main() {
   float mode = v_params.z;
   vec4 tex = texture(u_tex, v_uv);
 
+  if (mode > 2.5) {
+    vec2 centerG = v_rect.xy + v_rect.zw * 0.5;
+    vec2 halfG = v_rect.zw * 0.5;
+    float dG = sd_round_box(v_pos - centerG, halfG, v_params.x);
+    float aaG = max(fwidth(dG), 0.75);
+    float tG = v_params.y > 0.5
+      ? clamp((v_pos.y - v_rect.y) / max(v_rect.w, 1.0), 0.0, 1.0)
+      : clamp((v_pos.x - v_rect.x) / max(v_rect.z, 1.0), 0.0, 1.0);
+    vec3 rgbG = mix(v_color.rgb, v_border.rgb, tG);
+    float alphaG = mix(v_color.a, v_border.a, tG);
+    float outerG = 1.0 - smoothstep(-aaG, aaG, dG);
+    frag = vec4(rgbG, alphaG * outerG * tex.a);
+    return;
+  }
+
   if (mode > 1.5) {
     // Glyph coverage: atlas holds white RGB and coverage in alpha.
     frag = vec4(v_color.rgb, v_color.a * tex.a);
@@ -749,6 +764,20 @@ impl Renderer {
     self.push_quad(rect, uv, fill, radius_px, border_width_px, border, 0.0, 0.0);
   }
 
+  /// Draws a rounded rectangle filled with a linear gradient from `start` to `end`.
+  fn gradient_rect(
+    &mut self,
+    rect: Rect,
+    start: Color,
+    end: Color,
+    radius_px: f32,
+    vertical: bool,
+  ) {
+    let uv = self.white_uv();
+    let flag = if vertical { 1.0 } else { 0.0 };
+    self.push_quad(rect, uv, start, radius_px, flag, end, 3.0, 0.0);
+  }
+
   fn drop_shadow(&mut self, rect: Rect, radius_px: f32, color: Color, alpha: f32) {
     let blur = 14.0 * self.scale;
     let spread = 1.5 * self.scale;
@@ -985,7 +1014,18 @@ impl Renderer {
         if style.shadow {
           self.drop_shadow(rect, radius, theme.shadow, alpha);
         }
-        if let Some(bg) = style.background {
+        if let Some((start, end, vertical)) = style.gradient {
+          self.gradient_rect(rect, start.fade(alpha), end.fade(alpha), radius, vertical);
+          if style.border_width > 0.0 {
+            self.rounded_rect(
+              rect,
+              Color::TRANSPARENT.fade(alpha),
+              radius,
+              style.border_width * s,
+              style.border_color.unwrap_or(theme.border).fade(alpha),
+            );
+          }
+        } else if let Some(bg) = style.background {
           self.rounded_rect(
             rect,
             bg.fade(alpha),
@@ -1006,7 +1046,9 @@ impl Renderer {
         if clipped {
           self.push_clip(gl, rect);
         }
-        for child in &node.children {
+        let mut children: Vec<&Node> = node.children.iter().collect();
+        children.sort_by_key(|child| child.style.z_index);
+        for child in children {
           self.render_node(gl, child, ui, fonts, child_vis);
         }
         if clipped {
@@ -1017,19 +1059,32 @@ impl Renderer {
         if style.shadow {
           self.drop_shadow(rect, radius, theme.shadow, alpha);
         }
-        let bg = style.background.unwrap_or(theme.surface);
-        self.rounded_rect(
-          rect,
-          bg.fade(alpha),
-          radius,
-          style.border_width.max(1.0) * s,
-          style.border_color.unwrap_or(theme.border).fade(alpha),
-        );
+        if let Some((start, end, vertical)) = style.gradient {
+          self.gradient_rect(rect, start.fade(alpha), end.fade(alpha), radius, vertical);
+          self.rounded_rect(
+            rect,
+            Color::TRANSPARENT,
+            radius,
+            style.border_width.max(1.0) * s,
+            style.border_color.unwrap_or(theme.border).fade(alpha),
+          );
+        } else {
+          let bg = style.background.unwrap_or(theme.surface);
+          self.rounded_rect(
+            rect,
+            bg.fade(alpha),
+            radius,
+            style.border_width.max(1.0) * s,
+            style.border_color.unwrap_or(theme.border).fade(alpha),
+          );
+        }
         let clipped = style.clip;
         if clipped {
           self.push_clip(gl, rect);
         }
-        for child in &node.children {
+        let mut children: Vec<&Node> = node.children.iter().collect();
+        children.sort_by_key(|child| child.style.z_index);
+        for child in children {
           self.render_node(gl, child, ui, fonts, child_vis);
         }
         if clipped {
@@ -1037,7 +1092,9 @@ impl Renderer {
         }
       }
       WidgetKind::Scroll { .. } => {
-        if let Some(bg) = style.background {
+        if let Some((start, end, vertical)) = style.gradient {
+          self.gradient_rect(rect, start.fade(alpha), end.fade(alpha), radius, vertical);
+        } else if let Some(bg) = style.background {
           self.rounded_rect(
             rect,
             bg.fade(alpha),
@@ -1047,7 +1104,9 @@ impl Renderer {
           );
         }
         self.push_clip(gl, rect);
-        for child in &node.children {
+        let mut children: Vec<&Node> = node.children.iter().collect();
+        children.sort_by_key(|child| child.style.z_index);
+        for child in children {
           self.render_node(gl, child, ui, fonts, child_vis);
         }
         self.pop_clip(gl);
@@ -1222,6 +1281,11 @@ impl Renderer {
       } => {
         let state = state.cloned().unwrap_or_default();
         let show_caret = focused && ui.caret_visible(self.now);
+        let preedit = if focused {
+          ui.ime_preedit.as_deref()
+        } else {
+          None
+        };
         self.render_text_field(
           gl,
           theme,
@@ -1236,11 +1300,17 @@ impl Renderer {
           hover,
           alpha,
           show_caret,
+          preedit,
         );
       }
       WidgetKind::TextArea { placeholder, .. } => {
         let state = state.cloned().unwrap_or_default();
         let show_caret = focused && ui.caret_visible(self.now);
+        let preedit = if focused {
+          ui.ime_preedit.as_deref()
+        } else {
+          None
+        };
         self.render_text_field(
           gl,
           theme,
@@ -1255,6 +1325,7 @@ impl Renderer {
           hover,
           alpha,
           show_caret,
+          preedit,
         );
       }
       WidgetKind::Checkbox { label, .. } => {
@@ -1719,7 +1790,9 @@ impl Renderer {
           0.0,
         );
         if open {
-          for child in &node.children {
+          let mut children: Vec<&Node> = node.children.iter().collect();
+          children.sort_by_key(|child| child.style.z_index);
+          for child in children {
             self.render_node(gl, child, ui, fonts, child_vis);
           }
         }
@@ -1772,6 +1845,7 @@ impl Renderer {
     hover: f32,
     alpha: f32,
     show_caret: bool,
+    preedit: Option<&str>,
   ) {
     let s = self.scale;
     let radius = node.style.radius * s;
@@ -1823,8 +1897,12 @@ impl Renderer {
         let prefix: String = display.chars().take(cursor_chars).collect();
         fonts.line_width(self.active_font.as_deref(), &prefix, px)
       };
+      let active_font = self.active_font.clone();
+      let preedit_w = preedit
+        .map(|p| fonts.line_width(active_font.as_deref(), p, px))
+        .unwrap_or(0.0);
       let visible_w = (inner_rect.width - pad.horizontal() * s).max(1.0);
-      let scroll_x = (cursor_x_phys - visible_w + 4.0 * s).max(0.0);
+      let scroll_x = (cursor_x_phys + preedit_w - visible_w + 4.0 * s).max(0.0);
       let baseline = rect.y + (rect.height - line_h) * 0.5 + ascent;
       self.push_clip(gl, inner_rect);
       if let Some((sel_s, sel_e)) = selection {
@@ -1874,8 +1952,37 @@ impl Renderer {
           0.0,
         );
       }
+      if let Some(p) = preedit {
+        let px_x = text_left - scroll_x + cursor_x_phys + 1.0 * s;
+        self.draw_text(
+          gl,
+          fonts,
+          p,
+          px_x,
+          baseline,
+          px,
+          theme.accent,
+          FontWeight::Regular,
+          alpha,
+          0.0,
+        );
+        let underline = Rect::new(px_x, baseline + 2.0 * s, preedit_w.max(1.0), 1.5 * s);
+        self.rounded_rect(
+          underline,
+          theme.accent.fade(alpha),
+          0.5 * s,
+          0.0,
+          Color::TRANSPARENT,
+        );
+      }
       if show_caret {
-        let caret_x = text_left - scroll_x + cursor_x_phys;
+        let caret_x = text_left - scroll_x
+          + cursor_x_phys
+          + if preedit.is_some() {
+            preedit_w + 2.0 * s
+          } else {
+            0.0
+          };
         let caret = Rect::new(
           caret_x,
           rect.y + (rect.height - line_h) * 0.5,
@@ -1968,13 +2075,58 @@ impl Renderer {
           );
         }
       }
+      let active_font = self.active_font.clone();
+      let preedit_w = preedit
+        .map(|p| fonts.line_width(active_font.as_deref(), p, px))
+        .unwrap_or(0.0);
+      if let Some(p) = preedit {
+        if let Some((line_start, line)) = lines.get(cursor_line) {
+          let mut col = state.cursor.saturating_sub(*line_start).min(line.len());
+          while col > 0 && !line.is_char_boundary(col) {
+            col -= 1;
+          }
+          let cx = content_x + fonts.line_width(active_font.as_deref(), &line[..col], px);
+          let cy = content_top + cursor_line as f32 * line_h;
+          self.draw_text(
+            gl,
+            fonts,
+            p,
+            cx + 1.0 * s,
+            cy + ascent,
+            px,
+            theme.accent,
+            FontWeight::Regular,
+            alpha,
+            0.0,
+          );
+          let underline = Rect::new(
+            cx + 1.0 * s,
+            cy + ascent + 2.0 * s,
+            preedit_w.max(1.0),
+            1.5 * s,
+          );
+          self.rounded_rect(
+            underline,
+            theme.accent.fade(alpha),
+            0.5 * s,
+            0.0,
+            Color::TRANSPARENT,
+          );
+        }
+      }
       if show_caret {
         if let Some((line_start, line)) = lines.get(cursor_line) {
           let mut col = state.cursor.saturating_sub(*line_start).min(line.len());
           while col > 0 && !line.is_char_boundary(col) {
             col -= 1;
           }
-          let cx = content_x + fonts.line_width(self.active_font.as_deref(), &line[..col], px);
+          let cx = content_x
+            + fonts.line_width(active_font.as_deref(), &line[..col], px)
+            + if preedit.is_some() {
+              preedit_w + 2.0 * s
+            } else {
+              0.0
+            };
           let cy = content_top + cursor_line as f32 * line_h;
           self.rounded_rect(
             Rect::new(cx, cy + 1.0 * s, 1.6 * s, line_h),
@@ -2199,6 +2351,16 @@ impl Renderer {
           continue;
         };
         let item_phys = self.rect_phys(*item_rect, &Visual::default());
+        if item.separator {
+          let line = Rect::new(
+            item_phys.x + 4.0 * s,
+            item_phys.y + item_phys.height * 0.5,
+            (item_phys.width - 8.0 * s).max(0.0),
+            1.0 * s,
+          );
+          self.rounded_rect(line, theme.border, 0.0, 0.0, Color::TRANSPARENT);
+          continue;
+        }
         let hovered = menu.hovered == Some(i) && item.enabled;
         if hovered {
           self.rounded_rect(
@@ -2215,11 +2377,27 @@ impl Renderer {
           theme.text_disabled
         };
         let baseline = item_phys.y + (item_phys.height - line_h) * 0.5 + ascent;
+        let mut label_x = item_phys.x + 10.0 * s;
+        if let Some(checked) = item.checked {
+          if checked {
+            if let Some(region) = self.ensure_icon(gl, Icon::Check) {
+              let icon_size = 14.0 * s;
+              let icon_rect = Rect::new(
+                item_phys.x + 8.0 * s,
+                item_phys.y + (item_phys.height - icon_size) * 0.5,
+                icon_size,
+                icon_size,
+              );
+              self.textured_rect(icon_rect, region, theme.accent, 0.0);
+            }
+          }
+          label_x += 22.0 * s;
+        }
         self.draw_text(
           gl,
           fonts,
           &item.label,
-          item_phys.x + 10.0 * s,
+          label_x,
           baseline,
           px,
           color,

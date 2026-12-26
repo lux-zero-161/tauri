@@ -27,13 +27,16 @@ use tauri_runtime::{
   dpi::{PhysicalPosition, PhysicalSize},
   webview::{DetachedWebview, PendingWebview},
   window::{
-    DetachedWindow, DetachedWindowWebview, PendingWindow, RawWindow, WindowEvent, WindowId,
+    DetachedWindow, DetachedWindowWebview, DragDropEvent, PendingWindow, RawWindow, WindowEvent,
+    WindowId,
   },
 };
 use tauri_ui::{Key as UiKey, Modifiers, PointerButton, Renderer, RendererOptions, Ui, UiInput};
 use winit::{
   application::ApplicationHandler,
-  event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent as WinitWindowEvent},
+  event::{
+    ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent as WinitWindowEvent,
+  },
   event_loop::{ActiveEventLoop, ControlFlow},
   keyboard::{Key as WinitKey, NamedKey},
   window::WindowId as WinitWindowId,
@@ -166,6 +169,7 @@ fn create_window_on_main<T: UserEvent, F: Fn(RawWindow<'_>) + Send + 'static>(
       Error::WindowOperation(format!("failed to create window/OpenGL display: {err}"))
     })?;
   let window = window.ok_or(Error::CreateWindow)?;
+  window.set_ime_allowed(true);
 
   let raw_handle = window.window_handle().ok().map(|handle| handle.as_raw());
   let gl_display = gl_config.display();
@@ -260,6 +264,7 @@ fn create_window_on_main<T: UserEvent, F: Fn(RawWindow<'_>) + Send + 'static>(
     created_at: std::time::Instant::now(),
     screenshot_taken: false,
     pointer_cursor: false,
+    active_touch: None,
     destroyed: false,
   };
   state
@@ -777,6 +782,127 @@ fn handle_window_event<T: UserEvent>(
         alt: state_modifiers.alt_key(),
         super_key: state_modifiers.super_key(),
       };
+    }
+    WinitWindowEvent::Ime(ime) => {
+      let Some(entry) = state.window(window_id) else {
+        return;
+      };
+      let input = match ime {
+        Ime::Commit(text) => Some(UiInput::Text {
+          text: text.to_string(),
+        }),
+        Ime::Preedit(text, _) => Some(UiInput::Preedit { text: text.clone() }),
+        Ime::Enabled | Ime::Disabled => None,
+      };
+      if let Some(input) = input {
+        {
+          let mut entry = match entry.try_borrow_mut() {
+            Ok(entry) => entry,
+            Err(_) => return,
+          };
+          entry.ui.handle_input(input, std::time::Instant::now());
+          entry.window.request_redraw();
+        }
+        drain_actions(&entry);
+      }
+    }
+    WinitWindowEvent::HoveredFile(path) => {
+      let position = state
+        .window(window_id)
+        .map(|entry| {
+          let pos = entry.borrow().cursor_pos;
+          PhysicalPosition::new(pos.0, pos.1)
+        })
+        .unwrap_or(PhysicalPosition::new(0.0, 0.0));
+      emit_window_event(
+        context,
+        state,
+        window_id,
+        WindowEvent::DragDrop(DragDropEvent::Enter {
+          paths: vec![path],
+          position,
+        }),
+      );
+    }
+    WinitWindowEvent::DroppedFile(path) => {
+      let position = state
+        .window(window_id)
+        .map(|entry| {
+          let pos = entry.borrow().cursor_pos;
+          PhysicalPosition::new(pos.0, pos.1)
+        })
+        .unwrap_or(PhysicalPosition::new(0.0, 0.0));
+      emit_window_event(
+        context,
+        state,
+        window_id,
+        WindowEvent::DragDrop(DragDropEvent::Drop {
+          paths: vec![path],
+          position,
+        }),
+      );
+    }
+    WinitWindowEvent::HoveredFileCancelled => {
+      emit_window_event(
+        context,
+        state,
+        window_id,
+        WindowEvent::DragDrop(DragDropEvent::Leave),
+      );
+    }
+    WinitWindowEvent::Touch(touch) => {
+      let Some(entry) = state.window(window_id) else {
+        return;
+      };
+      let x = touch.location.x as f32;
+      let y = touch.location.y as f32;
+      let now = std::time::Instant::now();
+      {
+        let mut entry = match entry.try_borrow_mut() {
+          Ok(entry) => entry,
+          Err(_) => return,
+        };
+        let input = match touch.phase {
+          TouchPhase::Started => {
+            entry.active_touch = Some(touch.id);
+            entry.cursor_pos = (touch.location.x, touch.location.y);
+            Some(UiInput::PointerButton {
+              x,
+              y,
+              button: PointerButton::Left,
+              pressed: true,
+              modifiers: Modifiers::default(),
+            })
+          }
+          TouchPhase::Moved => {
+            if entry.active_touch == Some(touch.id) {
+              entry.cursor_pos = (touch.location.x, touch.location.y);
+              Some(UiInput::PointerMoved { x, y })
+            } else {
+              None
+            }
+          }
+          TouchPhase::Ended | TouchPhase::Cancelled => {
+            if entry.active_touch == Some(touch.id) {
+              entry.active_touch = None;
+              Some(UiInput::PointerButton {
+                x,
+                y,
+                button: PointerButton::Left,
+                pressed: false,
+                modifiers: Modifiers::default(),
+              })
+            } else {
+              None
+            }
+          }
+        };
+        if let Some(input) = input {
+          entry.ui.handle_input(input, now);
+          entry.window.request_redraw();
+        }
+      }
+      drain_actions(&entry);
     }
     WinitWindowEvent::KeyboardInput { event, .. } => {
       let Some(entry) = state.window(window_id) else {

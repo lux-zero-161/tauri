@@ -118,6 +118,7 @@ pub struct WindowEntry {
   pub(crate) created_at: Instant,
   pub(crate) screenshot_taken: bool,
   pub(crate) pointer_cursor: bool,
+  pub(crate) active_touch: Option<u64>,
   pub(crate) destroyed: bool,
 }
 

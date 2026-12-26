@@ -13,8 +13,11 @@ Native UI engine and OpenGL 3.3 Core renderer for this Tauri fork.
 * pointer + keyboard input handling (shortcuts, drag/double-click selection, focus traversal),
   hover/press transitions, toggle animations, entrance animations and time-based redraw
   deadlines;
-* layout: column/row/wrap/grid/scroll, grow, alignment, padding, gap, `width_percent`,
-  min/max width/height, absolute positioning;
+* layout: column/row/wrap/grid/weighted grid templates/scroll, grow, alignment, padding,
+  gap, `width_percent`, `height_percent`, min/max width/height, absolute positioning,
+  `z_index` and linear gradients;
+* text input selection/clipboard/undo, IME preedit + commit, context menus with separators
+  and checkable items;
 * per-widget font families (`Ui::load_font`, `Ui::with_font`, `Response::font`) and themes;
 * OpenGL renderer (`Renderer`): one shader pair for rounded rectangles/borders/shadows,
   shared RGBA atlas for glyphs (`fontdue`), icons and images (`image`) with automatic cache

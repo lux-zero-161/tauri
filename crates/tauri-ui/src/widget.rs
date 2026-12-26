@@ -245,6 +245,10 @@ pub struct ContextMenuItem {
   pub label: String,
   /// Whether the item can be activated.
   pub enabled: bool,
+  /// Optional checked state. When set, a check indicator is drawn when true.
+  pub checked: Option<bool>,
+  /// Whether this entry is a horizontal separator instead of an item.
+  pub separator: bool,
   pub(crate) action: Action,
 }
 
@@ -254,13 +258,32 @@ impl ContextMenuItem {
     Self {
       label: label.into(),
       enabled: true,
+      checked: None,
+      separator: false,
       action: Arc::new(Mutex::new(Box::new(action))),
+    }
+  }
+
+  /// Creates a horizontal separator entry.
+  pub fn separator() -> Self {
+    Self {
+      label: String::new(),
+      enabled: false,
+      checked: None,
+      separator: true,
+      action: Arc::new(Mutex::new(Box::new(|| {}))),
     }
   }
 
   /// Enables or disables the item.
   pub fn enabled(mut self, enabled: bool) -> Self {
     self.enabled = enabled;
+    self
+  }
+
+  /// Marks the item as a checkable entry with the given state.
+  pub fn checked(mut self, checked: bool) -> Self {
+    self.checked = Some(checked);
     self
   }
 }
@@ -270,6 +293,8 @@ impl std::fmt::Debug for ContextMenuItem {
     f.debug_struct("ContextMenuItem")
       .field("label", &self.label)
       .field("enabled", &self.enabled)
+      .field("checked", &self.checked)
+      .field("separator", &self.separator)
       .finish()
   }
 }
@@ -291,6 +316,12 @@ pub struct ContainerStyle {
   pub wrap: bool,
   /// Background fill.
   pub background: Option<Color>,
+  /// Optional linear gradient background: (start, end, vertical).
+  pub gradient: Option<(Color, Color, bool)>,
+  /// Stacking order among siblings (higher paints on top).
+  pub z_index: i32,
+  /// Height as a percentage (0..=100) of the parent's inner height when definite.
+  pub height_percent: Option<f32>,
   /// Border color.
   pub border_color: Option<Color>,
   /// Border width.
@@ -334,6 +365,9 @@ impl Default for ContainerStyle {
       justify_content: JustifyContent::Start,
       wrap: false,
       background: None,
+      gradient: None,
+      z_index: 0,
+      height_percent: None,
       border_color: None,
       border_width: 0.0,
       radius: 0.0,
@@ -438,6 +472,25 @@ impl ContainerStyle {
     self
   }
 
+  /// Sets a linear gradient background.
+  pub fn gradient(mut self, start: Color, end: Color, vertical: bool) -> Self {
+    self.gradient = Some((start, end, vertical));
+    self
+  }
+
+  /// Sets the stacking order among siblings (higher paints on top).
+  pub fn z_index(mut self, z_index: i32) -> Self {
+    self.z_index = z_index;
+    self
+  }
+
+  /// Sets the height as a percentage of the parent's inner height (when the
+  /// parent has a definite height, e.g. a row, grid cell or sized container).
+  pub fn height_percent(mut self, percent: f32) -> Self {
+    self.height_percent = Some(percent.clamp(0.0, 100.0));
+    self
+  }
+
   /// Sets the flex-grow factor.
   pub fn grow(mut self, factor: f32) -> Self {
     self.grow = factor;
@@ -503,6 +556,9 @@ impl ContainerStyle {
 #[derive(Clone, Debug)]
 pub(crate) struct NodeStyle {
   pub background: Option<Color>,
+  pub gradient: Option<(Color, Color, bool)>,
+  pub z_index: i32,
+  pub height_percent: Option<f32>,
   pub border_color: Option<Color>,
   pub border_width: f32,
   pub radius: f32,
@@ -532,6 +588,9 @@ impl Default for NodeStyle {
   fn default() -> Self {
     Self {
       background: None,
+      gradient: None,
+      z_index: 0,
+      height_percent: None,
       border_color: None,
       border_width: 0.0,
       radius: 0.0,
@@ -562,6 +621,9 @@ impl NodeStyle {
   pub(crate) fn from_container(style: &ContainerStyle) -> Self {
     Self {
       background: style.background,
+      gradient: style.gradient,
+      z_index: style.z_index,
+      height_percent: style.height_percent,
       border_color: style.border_color,
       border_width: style.border_width,
       radius: style.radius,
@@ -593,6 +655,8 @@ pub(crate) enum WidgetKind {
   Column,
   Grid {
     columns: usize,
+    /// Optional relative column width weights (e.g. [1.0, 2.0]).
+    weights: Option<Vec<f32>>,
   },
   Panel,
   Scroll {
@@ -691,7 +755,11 @@ impl std::fmt::Debug for WidgetKind {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     match self {
       Self::Column => write!(f, "Column"),
-      Self::Grid { columns } => f.debug_struct("Grid").field("columns", columns).finish(),
+      Self::Grid { columns, weights } => f
+        .debug_struct("Grid")
+        .field("columns", columns)
+        .field("weights", weights)
+        .finish(),
       Self::Panel => write!(f, "Panel"),
       Self::Scroll { max_height } => f
         .debug_struct("Scroll")

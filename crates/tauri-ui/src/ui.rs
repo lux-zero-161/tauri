@@ -152,6 +152,11 @@ pub enum UiInput {
     /// Text to insert into the focused text input.
     text: String,
   },
+  /// IME composition preview shown at the caret (empty string clears it).
+  Preedit {
+    /// Current composition text.
+    text: String,
+  },
   /// Window focus changed.
   FocusChanged {
     /// New focus state.
@@ -407,6 +412,31 @@ impl Response<'_> {
     self
   }
 
+  /// Sets a linear gradient background on this widget/container.
+  pub fn gradient(self, start: Color, end: Color, vertical: bool) -> Self {
+    if let Some(node) = self.ui.node_mut(self.id) {
+      node.style.gradient = Some((start, end, vertical));
+    }
+    self
+  }
+
+  /// Sets the stacking order among siblings (higher paints on top).
+  pub fn z_index(self, z_index: i32) -> Self {
+    if let Some(node) = self.ui.node_mut(self.id) {
+      node.style.z_index = z_index;
+    }
+    self
+  }
+
+  /// Sets the height as a percentage of the parent's inner height when the
+  /// parent has a definite height.
+  pub fn height_percent(self, percent: f32) -> Self {
+    if let Some(node) = self.ui.node_mut(self.id) {
+      node.style.height_percent = Some(percent.clamp(0.0, 100.0));
+    }
+    self
+  }
+
   /// Sets the font family used for text rendered by this widget.
   pub fn font(self, name: impl Into<String>) -> Self {
     if let Some(node) = self.ui.node_mut(self.id) {
@@ -451,6 +481,7 @@ pub struct Ui {
   focus_time: Option<Instant>,
   hover_start: Option<(WidgetId, Instant)>,
   now: Option<Instant>,
+  pub(crate) ime_preedit: Option<String>,
   pub(crate) modal: Option<ModalState>,
   next_modal: Option<ModalState>,
   pub(crate) dropdown_overlay: Option<DropdownOverlay>,
@@ -513,6 +544,7 @@ impl Ui {
       focus_time: None,
       hover_start: None,
       now: None,
+      ime_preedit: None,
       modal: None,
       next_modal: None,
       dropdown_overlay: None,
@@ -942,7 +974,45 @@ impl Ui {
     let columns = columns.max(1);
     let id = self.next_id();
     let children = self.scope_children(id, f);
-    self.container_node(id, None, WidgetKind::Grid { columns }, style, children);
+    self.container_node(
+      id,
+      None,
+      WidgetKind::Grid {
+        columns,
+        weights: None,
+      },
+      style,
+      children,
+    );
+    Response { ui: self, id }
+  }
+
+  /// Adds a grid container whose columns use relative width weights, e.g.
+  /// `ui.grid_template(&[1.0, 2.0], ContainerStyle::new(), |ui| { ... })`.
+  pub fn grid_template(
+    &mut self,
+    weights: &[f32],
+    style: ContainerStyle,
+    f: impl FnOnce(&mut Ui),
+  ) -> Response<'_> {
+    let weights: Vec<f32> = if weights.is_empty() {
+      vec![1.0]
+    } else {
+      weights.iter().map(|w| w.max(0.01)).collect()
+    };
+    let columns = weights.len();
+    let id = self.next_id();
+    let children = self.scope_children(id, f);
+    self.container_node(
+      id,
+      None,
+      WidgetKind::Grid {
+        columns,
+        weights: Some(weights),
+      },
+      style,
+      children,
+    );
     Response { ui: self, id }
   }
 
@@ -1740,6 +1810,7 @@ impl Ui {
         modifiers,
       } => {
         self.modifiers = modifiers;
+        self.ime_preedit = None;
         self.pointer_phys = Some((x, y));
         self.pointer = Some(self.to_logical(x, y));
         self.update_pointer_state(now);
@@ -1783,8 +1854,20 @@ impl Ui {
         }
       }
       UiInput::Text { text } => self.handle_text(&text),
+      UiInput::Preedit { text } => {
+        let is_text = self.focused.and_then(|id| self.node(id)).is_some_and(|n| {
+          matches!(
+            n.kind,
+            WidgetKind::TextInput { .. } | WidgetKind::TextArea { .. }
+          )
+        });
+        if is_text {
+          self.ime_preedit = if text.is_empty() { None } else { Some(text) };
+        }
+      }
       UiInput::FocusChanged { focused } => {
         if !focused {
+          self.ime_preedit = None;
           self.active = None;
           self.pressed_on = None;
           self.text_selecting = None;
@@ -1910,11 +1993,10 @@ impl Ui {
       }
     }
     if let (Some(menu), Some((px, py))) = (&mut self.menu_overlay, pointer) {
-      menu.hovered = menu
-        .item_rects
-        .iter()
-        .enumerate()
-        .position(|(i, rect)| menu.items[i].enabled && rect.contains(px, py));
+      menu.hovered = menu.item_rects.iter().enumerate().position(|(i, rect)| {
+        let item = &menu.items[i];
+        item.enabled && !item.separator && rect.contains(px, py)
+      });
     }
   }
 
@@ -2036,12 +2118,10 @@ impl Ui {
 
     // Context menu overlay gets priority.
     if let Some(menu) = &self.menu_overlay {
-      if let Some(idx) = menu
-        .item_rects
-        .iter()
-        .enumerate()
-        .position(|(i, rect)| menu.items[i].enabled && rect.contains(px, py))
-      {
+      if let Some(idx) = menu.item_rects.iter().enumerate().position(|(i, rect)| {
+        let item = &menu.items[i];
+        item.enabled && !item.separator && rect.contains(px, py)
+      }) {
         let action = menu.items[idx].action.clone();
         self
           .pending_actions
@@ -2531,6 +2611,7 @@ impl Ui {
           .push(Box::new(move || (cb.lock().unwrap())()));
         return;
       }
+      self.ime_preedit = None;
       self.focused = None;
       return;
     }
@@ -2538,16 +2619,25 @@ impl Ui {
     if let Some(overlay) = &mut self.menu_overlay {
       let count = overlay.items.len();
       if count > 0 {
-        let current = overlay.hovered.unwrap_or(0) as isize;
+        let selectable = |item: &ContextMenuItem| item.enabled && !item.separator;
         match key {
-          Key::Down => overlay.hovered = Some(((current + 1).rem_euclid(count as isize)) as usize),
-          Key::Up => {
-            overlay.hovered =
-              Some(((current - 1 + count as isize).rem_euclid(count as isize)) as usize)
+          Key::Down | Key::Up => {
+            if let Some(mut idx) = overlay.hovered {
+              let step: isize = if key == Key::Down { 1 } else { -1 };
+              for _ in 0..count {
+                idx = ((idx as isize + step).rem_euclid(count as isize)) as usize;
+                if selectable(&overlay.items[idx]) {
+                  overlay.hovered = Some(idx);
+                  break;
+                }
+              }
+            } else {
+              overlay.hovered = overlay.items.iter().position(selectable);
+            }
           }
           Key::Enter | Key::Space => {
             if let Some(idx) = overlay.hovered {
-              if overlay.items[idx].enabled {
+              if selectable(&overlay.items[idx]) {
                 let action = overlay.items[idx].action.clone();
                 self
                   .pending_actions
@@ -3071,6 +3161,7 @@ impl Ui {
       return;
     }
     let now = self.now.unwrap_or_else(Instant::now);
+    self.ime_preedit = None;
     self.edit_text(id, None, text, None, now);
   }
 
@@ -3219,13 +3310,23 @@ impl Ui {
       let scale = self.scale as f32;
       let font_px = 15.0 * scale;
       let item_h = 30.0;
+      let separator_h = 9.0;
       let pad = 4.0;
+      let heights: Vec<f32> = menu
+        .items
+        .iter()
+        .map(|item| if item.separator { separator_h } else { item_h })
+        .collect();
       let mut width = 170.0f32;
       for item in &menu.items {
-        let w = fonts.line_width(None, &item.label, font_px) / scale + 32.0;
+        if item.separator {
+          continue;
+        }
+        let extra = if item.checked.is_some() { 56.0 } else { 32.0 };
+        let w = fonts.line_width(None, &item.label, font_px) / scale + extra;
         width = width.max(w);
       }
-      let height = menu.items.len() as f32 * item_h + pad * 2.0;
+      let height: f32 = heights.iter().sum::<f32>() + pad * 2.0;
       let (mut x, mut y) = pointer_pos.unwrap_or((8.0, 8.0));
       if x + width > viewport_w - 4.0 {
         x = (viewport_w - width - 4.0).max(4.0);
@@ -3236,22 +3337,18 @@ impl Ui {
       x = x.max(4.0);
       y = y.max(4.0);
       menu.rect = Rect::new(x, y, width, height);
-      menu.item_rects = (0..menu.items.len())
-        .map(|i| {
-          Rect::new(
-            x + pad,
-            y + pad + i as f32 * item_h,
-            width - pad * 2.0,
-            item_h,
-          )
-        })
-        .collect();
+      let mut rects = Vec::with_capacity(menu.items.len());
+      let mut cursor_y = y + pad;
+      for h in &heights {
+        rects.push(Rect::new(x + pad, cursor_y, width - pad * 2.0, *h));
+        cursor_y += *h;
+      }
+      menu.item_rects = rects;
       menu.hovered = pointer_pos.and_then(|(px, py)| {
-        menu
-          .item_rects
-          .iter()
-          .enumerate()
-          .position(|(i, r)| menu.items[i].enabled && r.contains(px, py))
+        menu.item_rects.iter().enumerate().position(|(i, r)| {
+          let item = &menu.items[i];
+          item.enabled && !item.separator && r.contains(px, py)
+        })
       });
     }
 
@@ -3615,8 +3712,10 @@ fn hit_node_any(node: &Node, x: f32, y: f32, clip: Option<Rect>) -> Option<Widge
   } else {
     clip
   };
-  for child in node.children.iter().rev() {
-    if let Some(id) = hit_node_any(child, x, y, child_clip) {
+  let mut order: Vec<usize> = (0..node.children.len()).collect();
+  order.sort_by_key(|i| node.children[*i].style.z_index);
+  for &i in order.iter().rev() {
+    if let Some(id) = hit_node_any(&node.children[i], x, y, child_clip) {
       return Some(id);
     }
   }
@@ -3642,8 +3741,10 @@ fn hit_node_interactive(node: &Node, x: f32, y: f32, clip: Option<Rect>) -> Opti
   } else {
     clip
   };
-  for child in node.children.iter().rev() {
-    if let Some(id) = hit_node_interactive(child, x, y, child_clip) {
+  let mut order: Vec<usize> = (0..node.children.len()).collect();
+  order.sort_by_key(|i| node.children[*i].style.z_index);
+  for &i in order.iter().rev() {
+    if let Some(id) = hit_node_interactive(&node.children[i], x, y, child_clip) {
       return Some(id);
     }
   }

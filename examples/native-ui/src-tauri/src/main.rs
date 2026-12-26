@@ -179,7 +179,7 @@ fn build_sidebar(ui: &mut Ui, app: &AppHandle, snap: &AppState, theme: &Theme) {
       .height(640.0)
       .padding(18.0)
       .gap(8.0)
-      .background(theme.surface)
+      .gradient(theme.surface_hover, theme.background, true)
       .border(1.0, theme.border),
     |ui| {
       ui.heading("Tauri").animate(AnimationSpec::fade_in(300));
@@ -227,8 +227,19 @@ fn build_sidebar(ui: &mut Ui, app: &AppHandle, snap: &AppState, theme: &Theme) {
       ui.spacer(0.0, 4.0);
       ui.caption("Right-click the button below for a context menu");
       let app_menu = app.clone();
+      let notifications_checked = snap.notifications;
       ui.button_secondary("Context menu", move || {})
         .context_menu(vec![
+          ContextMenuItem::new("Enable notifications", {
+            let app = app_menu.clone();
+            let target = !notifications_checked;
+            move || {
+              app.state::<Mutex<AppState>>().lock().unwrap().notifications = target;
+              refresh(&app);
+            }
+          })
+          .checked(notifications_checked),
+          ContextMenuItem::separator(),
           ContextMenuItem::new("Reset counter", {
             let app = app_menu.clone();
             move || {
@@ -622,6 +633,11 @@ fn build_widgets_page(ui: &mut Ui, app: &AppHandle, snap: &AppState, theme: &The
         _ => "First tab content: click a tab or use the arrow keys.",
       };
       ui.caption(tab_text);
+
+      ui.grid_template(&[1.0, 2.0], ContainerStyle::new().gap(10.0), |ui| {
+        ui.button_secondary("1/3 width", || {});
+        ui.button_secondary("2/3 width", || {});
+      });
 
       let app_collapse = app.clone();
       ui.collapsible(

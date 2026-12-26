@@ -876,3 +876,167 @@ fn custom_font_can_be_used_via_with_font() {
   assert!(rect.width > 0.0 && rect.height > 0.0);
   assert!(ui.font_names().iter().any(|n| n == "custom"));
 }
+
+#[test]
+fn ime_preedit_then_commit_inserts_text() {
+  let mut ui = Ui::new();
+  ui.set_viewport(500, 300, 1.0);
+  let latest = Arc::new(Mutex::new(String::new()));
+  let l = latest.clone();
+  ui.apply(|ui| {
+    ui.text_input("ime", "", "IME", move |value| {
+      *l.lock().unwrap() = value;
+    });
+  });
+  ui.prepare(Instant::now());
+  let rect = ui.widget_rect("ime").unwrap();
+  let (cx, cy) = rect.center();
+  let now = Instant::now();
+  left_click(&mut ui, cx, cy, now);
+  ui.handle_input(
+    UiInput::Preedit {
+      text: "にほ".into(),
+    },
+    now,
+  );
+  ui.handle_input(
+    UiInput::Text {
+      text: "日本".into(),
+    },
+    now,
+  );
+  run_actions(&mut ui);
+  assert_eq!(*latest.lock().unwrap(), "日本");
+}
+
+#[test]
+fn context_menu_supports_separator_and_checked_items() {
+  let mut ui = Ui::new();
+  ui.set_viewport(500, 300, 1.0);
+  let checked_hits = Arc::new(AtomicUsize::new(0));
+  let normal_hits = Arc::new(AtomicUsize::new(0));
+  let c1 = checked_hits.clone();
+  let c2 = normal_hits.clone();
+  ui.apply(|ui| {
+    ui.button("Menu", || {}).context_menu(vec![
+      ContextMenuItem::new("Checked item", move || {
+        c1.fetch_add(1, Ordering::SeqCst);
+      })
+      .checked(true),
+      ContextMenuItem::separator(),
+      ContextMenuItem::new("Normal item", move || {
+        c2.fetch_add(1, Ordering::SeqCst);
+      }),
+    ]);
+  });
+  ui.prepare(Instant::now());
+  let (cx, cy) = ui.rect_of_label("Menu").unwrap().center();
+  let now = Instant::now();
+  ui.handle_input(UiInput::PointerMoved { x: cx, y: cy }, now);
+  ui.handle_input(
+    UiInput::PointerButton {
+      x: cx,
+      y: cy,
+      button: PointerButton::Right,
+      pressed: true,
+      modifiers: Modifiers::default(),
+    },
+    now,
+  );
+  ui.prepare(now);
+  let rects = ui.context_menu_item_rects();
+  assert_eq!(rects.len(), 3);
+  assert!(rects[1].height < rects[0].height);
+
+  // Clicking the separator closes the menu without invoking anything.
+  let (sx, sy) = rects[1].center();
+  left_click(&mut ui, sx, sy, now + Duration::from_millis(16));
+  run_actions(&mut ui);
+  assert_eq!(checked_hits.load(Ordering::SeqCst), 0);
+  assert_eq!(normal_hits.load(Ordering::SeqCst), 0);
+  assert!(ui.context_menu_item_rects().is_empty());
+
+  // Reopen and click the checked item.
+  let now2 = now + Duration::from_millis(600);
+  ui.handle_input(UiInput::PointerMoved { x: cx, y: cy }, now2);
+  ui.handle_input(
+    UiInput::PointerButton {
+      x: cx,
+      y: cy,
+      button: PointerButton::Right,
+      pressed: true,
+      modifiers: Modifiers::default(),
+    },
+    now2,
+  );
+  ui.prepare(now2);
+  let rects = ui.context_menu_item_rects();
+  let (ix, iy) = rects[0].center();
+  left_click(&mut ui, ix, iy, now2 + Duration::from_millis(16));
+  run_actions(&mut ui);
+  assert_eq!(checked_hits.load(Ordering::SeqCst), 1);
+  assert_eq!(normal_hits.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn grid_template_height_percent_and_z_index() {
+  let mut ui = Ui::new();
+  ui.set_viewport(400, 400, 1.0);
+  let low = Arc::new(AtomicUsize::new(0));
+  let high = Arc::new(AtomicUsize::new(0));
+  let l = low.clone();
+  let h = high.clone();
+  ui.apply(|ui| {
+    ui.column_with(ContainerStyle::new().padding(0.0).gap(10.0), |ui| {
+      ui.grid_template(&[1.0, 3.0], ContainerStyle::new().gap(0.0), |ui| {
+        ui.text_input("g1", "", "", |_| {});
+        ui.text_input("g2", "", "", |_| {});
+      });
+      ui.row_with(ContainerStyle::new().height(200.0).gap(0.0), |ui| {
+        ui.button("Tall", || {}).height_percent(50.0);
+      });
+      ui.button("Low", move || {
+        l.fetch_add(1, Ordering::SeqCst);
+      })
+      .absolute(10.0, 20.0)
+      .z_index(0);
+      ui.button("High", move || {
+        h.fetch_add(1, Ordering::SeqCst);
+      })
+      .absolute(10.0, 20.0)
+      .z_index(5);
+    });
+  });
+  ui.prepare(Instant::now());
+  let g1 = ui.widget_rect("g1").unwrap();
+  let g2 = ui.widget_rect("g2").unwrap();
+  assert_eq!(g1.width, 100.0);
+  assert_eq!(g2.width, 300.0);
+  assert_eq!(g2.x, 100.0);
+
+  let tall = ui.rect_of_label("Tall").unwrap();
+  assert_eq!(tall.height, 100.0);
+
+  // The higher z-index widget wins hit-testing where they overlap.
+  left_click(&mut ui, 30.0, 30.0, Instant::now());
+  run_actions(&mut ui);
+  assert_eq!(high.load(Ordering::SeqCst), 1);
+  assert_eq!(low.load(Ordering::SeqCst), 0);
+
+  // Gradients are accepted on containers.
+  let mut ui2 = Ui::new();
+  ui2.set_viewport(200, 100, 1.0);
+  ui2.apply(|ui| {
+    ui.panel_with(
+      ContainerStyle::new().width(100.0).height(40.0).gradient(
+        tauri_ui::Color::from_hex(0x112233),
+        tauri_ui::Color::from_hex(0xaabbcc),
+        true,
+      ),
+      |ui| {
+        ui.text("Gradient");
+      },
+    );
+  });
+  ui2.prepare(Instant::now());
+}

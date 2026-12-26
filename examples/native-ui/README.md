@@ -20,7 +20,8 @@ The example demonstrates:
   context menus, images and icons;
 * `#[tauri::command]` functions, managed state (`Mutex<AppState>`) and `generate_handler!`;
 * rebuilding the UI from callbacks via `window.ui(...)`, including opening/closing a modal;
-* theme switching at runtime;
+* theme switching at runtime, a gradient sidebar, weighted grid template buttons and a
+  context menu with a checkable item and a separator;
 * an optional second window (`NATIVE_UI_MULTI=1`).
 
 ## Verification environment variables

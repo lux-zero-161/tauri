@@ -77,18 +77,22 @@ no Chromium, no CEF, no WKWebView and no embedded HTML/CSS/JavaScript pipeline.
   radio groups, dropdowns with animated popup, tab bars, collapsible sections, modal dialogs
   (scrim + centered panel + close on Escape/backdrop), animated spinners, images
   (file / encoded bytes / raw RGBA8 with Stretch / Contain / Cover fitting), 19 procedural
-  icons, tooltips (550 ms hover delay), context menus (right click / keyboard), panels,
-  separators, spacers, scroll containers with draggable scrollbars and entrance animations
-  (fade, slide X/Y, scale).
+  icons, tooltips (550 ms hover delay), context menus with separators and checkable items
+  (right click / keyboard), panels, separators, spacers, scroll containers with draggable
+  scrollbars and entrance animations (fade, slide X/Y, scale), linear gradients on containers
+  and panels, z-index stacking order, weighted grid templates (`grid_template`).
 * **Input**: pointer move/press/release/wheel, keyboard text and named keys (Enter, Space,
   Backspace, Delete, Tab/Shift+Tab focus traversal, Escape, arrows, Home/End, word-wise
   Ctrl+arrows, Ctrl+A/C/X/V/Z/Y shortcuts), Shift selection and mouse-drag/double-click word
-  selection, modifiers, focus loss, scroll clipping aware hit testing, DPI-aware coordinate
-  conversion, hand cursor on interactive controls.
+  selection, IME composition preview (preedit) and commit, single-touch input mapped to
+  pointer events, modifiers, focus loss, scroll clipping aware hit testing, DPI-aware
+  coordinate conversion, hand cursor on interactive controls.
 * **OpenGL renderer** (`src/render/`):
   * OpenGL 3.3 Core shader pair (`#version 330 core`), single batched vertex/index stream.
-  * Rounded rectangles, borders and soft drop shadows evaluated analytically with a signed
-    distance field in the fragment shader (anti-aliased with `fwidth`).
+  * Rounded rectangles, borders, linear gradients (horizontal/vertical) and soft drop
+    shadows evaluated analytically with a signed distance field in the fragment shader
+    (anti-aliased with `fwidth`).
+  * Sibling paint order honours `z_index` (painting and hit-testing).
   * Shared 2048×2048 RGBA texture atlas (shelf allocator) for rasterized glyphs, icons and
     images; white pixel reserved for untextured shapes.
   * `fontdue` glyph rasterization with a glyph cache keyed by font id, character and
@@ -258,23 +262,27 @@ in the UI.
 * Linux/macOS: see platform status below.
 * Custom UI widgets are not extensible with custom shaders yet; the renderer is fixed to the
   built-in widget set.
-* Layout has `width_percent` but no `height_percent`, no `fr` units, no `z-index` API (use
-  `Ui::modal` for overlays), and grid columns are equal-width only.
+* Layout supports `width_percent`, `height_percent` (when the parent has a definite
+  height), `min/max` constraints, `absolute(x, y)`, `z_index` and weighted grid templates,
+  but no `fr`-unit syntax, no percentage heights in auto-sized parents, and no CSS-style
+  flex-basis/shrink controls.
 * Text input selection, clipboard (Ctrl+C/X/V via `arboard`), undo/redo, multi-line text
-  areas and masked password inputs are supported; there is no rich text, IME composition,
-  grapheme-cluster-aware editing or drag-and-drop text editing.
+  areas, masked password inputs and IME commit/preedit are supported; there is no rich text,
+  grapheme-cluster-aware editing, drag-and-drop text editing or per-selection styling.
 * Labels are not selectable and there is no text shaping for complex scripts (fontdue has no
   BiDi/Arabic/Indic shaping) and no color emoji; custom fonts must be TTF/OTF registered via
   `Ui::load_font` and there is no per-glyph fallback chain.
 * Images are packed into the 2048×2048 atlas, so a single image larger than the atlas is
   skipped; no SVG loader, no async image decoding.
 * There are no table/tree-view/virtualized-list widgets yet (use a scroll container for
-  moderate lists), no toast/snackbar helper, no in-window menu bar, and OS context menus
-  have no submenus/checkable items.
-* Drag-and-drop file events are not emitted as Tauri `DragDropEvent`s; touch/pen gestures
-  are not implemented.
-* No gradients, blur/backdrop effects, z-index stacking or dirty-region partial redraws;
-  the whole tree is re-rendered each frame.
+  moderate lists), no toast/snackbar helper, no in-window menu bar, and context menus have
+  separators and checkable items but no nested submenus.
+* File drag-and-drop is forwarded as Tauri `DragDropEvent`s (Enter/Drop/Leave) and single
+  touch is mapped to pointer input; multi-touch gestures, pen pressure and OLE drop targets
+  with custom drop effects are not implemented.
+* No blur/backdrop filters, custom shader/widget extension point or dirty-region partial
+  redraws; the whole tree is re-rendered each frame (only visible scissored fragments are
+  shaded).
 * No accessibility tree (AccessKit/screen readers) and no reduced-motion/high-contrast
   integration.
 * Linux/macOS remain unverified in this environment (see platform status below).
@@ -294,7 +302,7 @@ in the UI.
 
 | Platform | Status |
 | --- | --- |
-| **Windows 10/11 (x64, MSVC)** | **Built, run and verified** in this environment (rustc 1.100.0): OpenGL 3.3 Core context creation, rendering, DPI scale 1.0, mouse clicks on buttons/checkboxes/text input/dropdown/tabs/collapsible headers/modal dialogs, mouse-wheel scrolling, callback-driven UI rebuilds, Rust command execution, managed state, two simultaneous windows, clean exit. Verified with the `tauri-runtime-opengl` smoke example, `tauri-ui` unit/integration tests (31 tests), `tauri` library tests (95 tests) and the `examples/native-ui` application (screenshots of all pages, real mouse clicks and wheel scrolling, plus a Release build and run). |
+| **Windows 10/11 (x64, MSVC)** | **Built, run and verified** in this environment (rustc 1.100.0): OpenGL 3.3 Core context creation, rendering, DPI scale 1.0, mouse clicks on buttons/checkboxes/text input/dropdown/tabs/collapsible headers/modal dialogs, mouse-wheel scrolling, callback-driven UI rebuilds, Rust command execution, managed state, two simultaneous windows, clean exit. Verified with the `tauri-runtime-opengl` smoke example, `tauri-ui` unit/integration tests (34 tests), `tauri` library tests (95 tests) and the `examples/native-ui` application (screenshots of all pages, real mouse clicks and wheel scrolling, plus a Release build and run). |
 | **Linux (X11 / Wayland)** | Code paths are written against winit/glutin (GLX/EGL) and the platform-specific GTK menu/window code was removed, but it has **not been built or tested** here (no Linux toolchain/display in this environment). Treat as experimental until CI or a local Linux build verifies it. |
 | **macOS** | Code paths use winit/glutin (CGL) and existing AppKit window helpers, but it has **not been built or tested** here. Treat as experimental until built and verified on a Mac. |
 
@@ -307,7 +315,7 @@ verification when the workflow runs).
 ## 6. Testing
 
 ```powershell
-# UI engine tests (31 tests: layout, hit-testing, text editing/selection/undo,
+# UI engine tests (34 tests: layout, hit-testing, text editing/selection/undo/IME,
 # text area/password, switch, slider, tabs, collapsible, modal, spinner, percent/min/max/
 # absolute layout, image fit, custom fonts, scrolling, animations)
 cargo test -p tauri-ui
