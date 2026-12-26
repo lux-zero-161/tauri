@@ -5,10 +5,9 @@
 //! Builder, interaction state and input handling of the native UI.
 
 use std::{
-  cell::RefCell,
   collections::{hash_map::DefaultHasher, HashMap},
   hash::{Hash, Hasher},
-  rc::Rc,
+  sync::{Arc, Mutex},
   time::{Duration, Instant},
 };
 
@@ -319,7 +318,7 @@ pub struct Ui {
   title: Option<String>,
   build_stack: Vec<BuildScope>,
   generation: u64,
-  pending_actions: Vec<Box<dyn FnOnce()>>,
+  pending_actions: Vec<Box<dyn FnOnce() + Send>>,
   pub(crate) states: HashMap<WidgetId, NodeState>,
   radio_groups: HashMap<String, String>,
   explicit_keys: HashMap<String, WidgetId>,
@@ -513,7 +512,7 @@ impl Ui {
 
   /// Takes all callbacks queued by the last input events. The runtime invokes
   /// them on the main thread after releasing its borrow of the UI tree.
-  pub fn take_actions(&mut self) -> Vec<Box<dyn FnOnce()>> {
+  pub fn take_actions(&mut self) -> Vec<Box<dyn FnOnce() + Send>> {
     std::mem::take(&mut self.pending_actions)
   }
 
@@ -898,7 +897,7 @@ impl Ui {
     on_click: impl FnMut() + Send + 'static,
   ) -> Response<'_> {
     let id = self.next_id();
-    let action: Action = Rc::new(RefCell::new(Box::new(on_click)));
+    let action: Action = Arc::new(Mutex::new(Box::new(on_click)));
     let node = Node::new(
       id,
       WidgetKind::Button {
@@ -938,7 +937,7 @@ impl Ui {
         state.cursor = state.text.len();
       }
     }
-    let on_change: StringAction = Rc::new(RefCell::new(Box::new(on_change)));
+    let on_change: StringAction = Arc::new(Mutex::new(Box::new(on_change)));
     let mut style = crate::widget::NodeStyle::default();
     style.radius = 8.0;
     style.padding = Padding::xy(12.0, 0.0);
@@ -975,7 +974,7 @@ impl Ui {
         state.checked = checked;
       }
     }
-    let on_change: BoolAction = Rc::new(RefCell::new(Box::new(on_change)));
+    let on_change: BoolAction = Arc::new(Mutex::new(Box::new(on_change)));
     let mut style = crate::widget::NodeStyle::default();
     style.align_items = AlignItems::Center;
     let node = Node::new(
@@ -1042,7 +1041,7 @@ impl Ui {
       state.selected = newly_selected;
       state.checked = newly_selected;
     }
-    let on_change: BoolAction = Rc::new(RefCell::new(Box::new(on_select)));
+    let on_change: BoolAction = Arc::new(Mutex::new(Box::new(on_select)));
     let mut style = crate::widget::NodeStyle::default();
     style.align_items = AlignItems::Center;
     let mut node = Node::new(
@@ -1079,7 +1078,7 @@ impl Ui {
         state.index = selected;
       }
     }
-    let on_change: IndexAction = Rc::new(RefCell::new(Box::new(on_change)));
+    let on_change: IndexAction = Arc::new(Mutex::new(Box::new(on_change)));
     let mut style = crate::widget::NodeStyle::default();
     style.radius = 8.0;
     style.padding = Padding::xy(12.0, 0.0);
@@ -1513,7 +1512,7 @@ impl Ui {
       {
         let action = menu.items[idx].action.clone();
         self.pending_actions
-          .push(Box::new(move || (action.borrow_mut())()));
+          .push(Box::new(move || (action.lock().unwrap())()));
       }
       self.menu_overlay = None;
       return;
@@ -1547,7 +1546,7 @@ impl Ui {
         if let Some(cb) = change {
           self
             .pending_actions
-            .push(Box::new(move || (cb.borrow_mut())(idx)));
+            .push(Box::new(move || (cb.lock().unwrap())(idx)));
         }
         return;
       }
@@ -1670,11 +1669,11 @@ impl Ui {
       }
       _ => ReleaseAction::None,
     };
-    let action: Option<Box<dyn FnOnce()>> = match release {
+    let action: Option<Box<dyn FnOnce() + Send>> = match release {
       ReleaseAction::None => None,
       ReleaseAction::Button(enabled, cb) => {
         if enabled {
-          cb.map(|cb| Box::new(move || (cb.borrow_mut())()) as Box<dyn FnOnce()>)
+          cb.map(|cb| Box::new(move || (cb.lock().unwrap())()) as Box<dyn FnOnce() + Send>)
         } else {
           None
         }
@@ -1685,11 +1684,11 @@ impl Ui {
           state.checked = !state.checked;
           state.checked
         };
-        cb.map(|cb| Box::new(move || (cb.borrow_mut())(new_value)) as Box<dyn FnOnce()>)
+        cb.map(|cb| Box::new(move || (cb.lock().unwrap())(new_value)) as Box<dyn FnOnce() + Send>)
       }
       ReleaseAction::Radio(group, node_key, cb) => {
         self.radio_groups.insert(group, node_key);
-        cb.map(|cb| Box::new(move || (cb.borrow_mut())(true)) as Box<dyn FnOnce()>)
+        cb.map(|cb| Box::new(move || (cb.lock().unwrap())(true)) as Box<dyn FnOnce() + Send>)
       }
     };
     if let Some(action) = action {
@@ -1763,7 +1762,7 @@ impl Ui {
             if let Some(idx) = overlay.hovered {
               if overlay.items[idx].enabled {
                 let action = overlay.items[idx].action.clone();
-                self.pending_actions.push(Box::new(move || (action.borrow_mut())()));
+                self.pending_actions.push(Box::new(move || (action.lock().unwrap())()));
               }
             }
             self.menu_overlay = None;
@@ -1812,7 +1811,7 @@ impl Ui {
           if let Some(cb) = change {
             self
               .pending_actions
-              .push(Box::new(move || (cb.borrow_mut())(selected)));
+              .push(Box::new(move || (cb.lock().unwrap())(selected)));
           }
           return;
         }
@@ -1910,7 +1909,7 @@ impl Ui {
             _ => None,
           });
           if let Some(cb) = submit {
-            self.pending_actions.push(Box::new(move || (cb.borrow_mut())()));
+            self.pending_actions.push(Box::new(move || (cb.lock().unwrap())()));
           }
         }
         _ => {}
@@ -1940,7 +1939,7 @@ impl Ui {
               _ => None,
             });
             if let Some(cb) = action {
-              self.pending_actions.push(Box::new(move || (cb.borrow_mut())()));
+              self.pending_actions.push(Box::new(move || (cb.lock().unwrap())()));
             }
           }
           Some(4) => {
@@ -1956,7 +1955,7 @@ impl Ui {
             if let Some(cb) = change {
               self
                 .pending_actions
-                .push(Box::new(move || (cb.borrow_mut())(new_value)));
+                .push(Box::new(move || (cb.lock().unwrap())(new_value)));
             }
           }
           Some(5) => {
@@ -1969,7 +1968,7 @@ impl Ui {
             if let Some((group, key, cb)) = info {
               self.radio_groups.insert(group, key);
               if let Some(cb) = cb {
-                self.pending_actions.push(Box::new(move || (cb.borrow_mut())(true)));
+                self.pending_actions.push(Box::new(move || (cb.lock().unwrap())(true)));
               }
             }
           }
@@ -2008,7 +2007,7 @@ impl Ui {
     if let Some(cb) = change {
       self
         .pending_actions
-        .push(Box::new(move || (cb.borrow_mut())(value)));
+        .push(Box::new(move || (cb.lock().unwrap())(value)));
     }
   }
 

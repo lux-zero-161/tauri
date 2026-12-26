@@ -12,7 +12,7 @@ serde_json = "1"
 thiserror = "2"
 
 [target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
-tauri = { workspace = true, features = ["wry"] }
+tauri = { workspace = true, features = ["opengl"] }
 
 [build-dependencies]
 tauri-plugin = { workspace = true, features = ["build"] }

@@ -92,35 +92,11 @@ pub enum PageLoadEvent {
 }
 
 /// Information about the webview that initiated a new window request.
-#[derive(Debug)]
-pub struct NewWindowOpener {
-  /// The instance of the webview that initiated the new window request.
-  ///
-  /// This must be set as the related view of the new webview. See [`WebviewAttributes::related_view`].
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd",
-  ))]
-  pub webview: webkit2gtk::WebView,
-  /// The instance of the webview that initiated the new window request.
-  ///
-  /// The target webview environment **MUST** match the environment of the opener webview. See [`WebviewAttributes::with_environment`].
-  #[cfg(windows)]
-  pub webview: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
-  #[cfg(windows)]
-  pub environment: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment,
-  /// The instance of the webview that initiated the new window request.
-  #[cfg(target_os = "macos")]
-  pub webview: objc2::rc::Retained<objc2_web_kit::WKWebView>,
-  /// Configuration of the target webview.
-  ///
-  /// This **MUST** be used when creating the target webview. See [`WebviewAttributes::webview_configuration`].
-  #[cfg(target_os = "macos")]
-  pub target_configuration: objc2::rc::Retained<objc2_web_kit::WKWebViewConfiguration>,
-}
+///
+/// The native OpenGL runtime has no browser webviews, so this type carries no
+/// platform handles. It is kept for API compatibility.
+#[derive(Debug, Default)]
+pub struct NewWindowOpener;
 
 /// Window features of a window requested to open.
 #[derive(Debug)]
@@ -419,25 +395,6 @@ pub struct WebviewAttributes {
   pub limit_navigations_to_app_bound_domains: bool,
   /// Serves the `tauri` protocol from `https://<android_tauri_protocol_hostname>` instead of `http(s)://tauri.localhost` on Android.
   pub android_tauri_protocol_hostname: Option<Hostname>,
-
-  /// Set the environment for the webview.
-  /// Useful if you need to share the same environment, for instance when using the [`PendingWebview::new_window_handler`].
-  #[cfg(windows)]
-  pub environment: Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment>,
-
-  /// Creates a new webview sharing the same web process with the provided webview.
-  /// Useful if you need to link a webview to another, for instance when using the [`PendingWebview::new_window_handler`].
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd",
-  ))]
-  pub related_view: Option<webkit2gtk::WebView>,
-
-  #[cfg(target_os = "macos")]
-  pub webview_configuration: Option<objc2::rc::Retained<objc2_web_kit::WKWebViewConfiguration>>,
 }
 
 unsafe impl Send for WebviewAttributes {}
@@ -567,18 +524,6 @@ impl WebviewAttributes {
       #[cfg(target_os = "ios")]
       limit_navigations_to_app_bound_domains: false,
       android_tauri_protocol_hostname: None,
-      #[cfg(windows)]
-      environment: None,
-      #[cfg(any(
-        target_os = "linux",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd",
-      ))]
-      related_view: None,
-      #[cfg(target_os = "macos")]
-      webview_configuration: None,
     }
   }
 

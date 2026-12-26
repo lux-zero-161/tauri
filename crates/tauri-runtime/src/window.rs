@@ -442,18 +442,6 @@ pub trait WindowBuilder: WindowBuilderBase {
   #[must_use]
   fn parent(self, parent: *mut std::ffi::c_void) -> Self;
 
-  /// Sets the window to be created transient for parent.
-  ///
-  /// See <https://docs.gtk.org/gtk3/method.Window.set_transient_for.html>
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-  ))]
-  fn transient_for(self, parent: &impl gtk::prelude::IsA<gtk::Window>) -> Self;
-
   /// Enables or disables drag and drop support.
   #[cfg(windows)]
   #[must_use]
@@ -647,26 +635,9 @@ impl<T: UserEvent, R: Runtime<T>> PartialEq for DetachedWindow<T, R> {
   }
 }
 
-/// A raw window type that contains fields to access
-/// the HWND on Windows, gtk::ApplicationWindow on Linux
+/// A raw window type that contains fields to access window handles.
 pub struct RawWindow<'a> {
   #[cfg(windows)]
   pub hwnd: isize,
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-  ))]
-  pub gtk_window: &'a gtk::ApplicationWindow,
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-  ))]
-  pub default_vbox: Option<&'a gtk::Box>,
   pub _marker: &'a PhantomData<()>,
 }

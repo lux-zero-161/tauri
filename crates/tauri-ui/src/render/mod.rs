@@ -428,6 +428,49 @@ impl Renderer {
     self.stats
   }
 
+  /// Reads back the current framebuffer as top-down RGBA8 pixels.
+  pub fn read_pixels(
+    gl: &glow::Context,
+    width: u32,
+    height: u32,
+  ) -> Result<Vec<u8>, String> {
+    let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
+    unsafe {
+      gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+      gl.read_pixels(
+        0,
+        0,
+        width as i32,
+        height as i32,
+        glow::RGBA,
+        glow::UNSIGNED_BYTE,
+        glow::PixelPackData::Slice(Some(&mut pixels)),
+      );
+    }
+    let row = (width as usize) * 4;
+    let mut flipped = vec![0u8; pixels.len()];
+    for y in 0..height as usize {
+      let src = y * row;
+      let dst = (height as usize - 1 - y) * row;
+      flipped[dst..dst + row].copy_from_slice(&pixels[src..src + row]);
+    }
+    Ok(flipped)
+  }
+
+  /// Reads the current framebuffer (before swapping) and writes it as a PNG
+  /// file. Useful for diagnostics and automated rendering tests.
+  pub fn save_screenshot(
+    gl: &glow::Context,
+    path: impl AsRef<std::path::Path>,
+    width: u32,
+    height: u32,
+  ) -> Result<(), String> {
+    let pixels = Self::read_pixels(gl, width, height)?;
+    let image = image::RgbaImage::from_raw(width, height, pixels)
+      .ok_or_else(|| "invalid screenshot buffer".to_string())?;
+    image.save(path).map_err(|err| err.to_string())
+  }
+
   /// Destroys GPU resources. Call while the GL context is still current.
   pub fn destroy(&mut self, gl: &glow::Context) {
     unsafe {

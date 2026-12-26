@@ -5,12 +5,10 @@
 //! Widget descriptions, styles and public configuration types.
 
 use std::{
-  cell::RefCell,
   collections::hash_map::DefaultHasher,
   hash::{Hash, Hasher},
   path::PathBuf,
-  rc::Rc,
-  sync::Arc,
+  sync::{Arc, Mutex},
 };
 
 use crate::{
@@ -21,10 +19,10 @@ use crate::{
 /// Unique identifier of a node in a [`Ui`](crate::Ui) tree.
 pub type WidgetId = u64;
 
-pub(crate) type Action = Rc<RefCell<Box<dyn FnMut() + Send + 'static>>>;
-pub(crate) type BoolAction = Rc<RefCell<Box<dyn FnMut(bool) + Send + 'static>>>;
-pub(crate) type StringAction = Rc<RefCell<Box<dyn FnMut(String) + Send + 'static>>>;
-pub(crate) type IndexAction = Rc<RefCell<Box<dyn FnMut(usize) + Send + 'static>>>;
+pub(crate) type Action = Arc<Mutex<Box<dyn FnMut() + Send + 'static>>>;
+pub(crate) type BoolAction = Arc<Mutex<Box<dyn FnMut(bool) + Send + 'static>>>;
+pub(crate) type StringAction = Arc<Mutex<Box<dyn FnMut(String) + Send + 'static>>>;
+pub(crate) type IndexAction = Arc<Mutex<Box<dyn FnMut(usize) + Send + 'static>>>;
 
 /// Where an image widget loads its pixels from.
 #[derive(Clone, Debug, PartialEq)]
@@ -243,7 +241,7 @@ impl ContextMenuItem {
     Self {
       label: label.into(),
       enabled: true,
-      action: Rc::new(RefCell::new(Box::new(action))),
+      action: Arc::new(Mutex::new(Box::new(action))),
     }
   }
 

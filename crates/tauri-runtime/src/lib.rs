@@ -145,11 +145,14 @@ pub enum Error {
   #[error("Window labels must only include alphanumeric characters, `-`, `/`, `:` and `_`.")]
   InvalidWindowLabel,
   /// Failed to send message to webview.
-  #[error("failed to send message to the webview")]
+  #[error("failed to send message to the native UI runtime")]
   FailedToSendMessage,
-  /// Failed to receive message from webview.
-  #[error("failed to receive message from webview")]
+  /// Failed to receive message from the native UI runtime.
+  #[error("failed to receive message from the native UI runtime")]
   FailedToReceiveMessage,
+  /// The requested operation is not supported by the native OpenGL runtime.
+  #[error("operation not supported by the native OpenGL runtime: {0}")]
+  Unsupported(&'static str),
   /// Failed to serialize/deserialize.
   #[error("JSON error: {0}")]
   Json(#[from] serde_json::Error),
@@ -159,6 +162,9 @@ pub enum Error {
   /// Failed to get monitor on window operation.
   #[error("failed to get monitor")]
   FailedToGetMonitor,
+  /// A native window operation failed.
+  #[error("window operation failed: {0}")]
+  WindowOperation(String),
   /// Failed to get cursor position.
   #[error("failed to get cursor position")]
   FailedToGetCursorPosition,
@@ -400,46 +406,6 @@ pub trait RuntimeHandle<T: UserEvent>: Debug + Clone + Send + Sync + Sized + 'st
   fn run_on_android_context<F>(&self, f: F)
   where
     F: FnOnce(&mut jni::JNIEnv, &jni::objects::JObject, &jni::objects::JObject) + Send + 'static;
-
-  #[cfg(any(target_os = "macos", target_os = "ios"))]
-  #[cfg_attr(docsrs, doc(cfg(any(target_os = "macos", target_os = "ios"))))]
-  fn fetch_data_store_identifiers<F: FnOnce(Vec<[u8; 16]>) + Send + 'static>(
-    &self,
-    cb: F,
-  ) -> Result<()>;
-
-  #[cfg(any(target_os = "macos", target_os = "ios"))]
-  #[cfg_attr(docsrs, doc(cfg(any(target_os = "macos", target_os = "ios"))))]
-  fn remove_data_store<F: FnOnce(Result<()>) + Send + 'static>(
-    &self,
-    uuid: [u8; 16],
-    cb: F,
-  ) -> Result<()>;
-
-  /// Fetches the identifiers of the browsing data profiles created with [`WebviewAttributes::profile_identifier`](crate::webview::WebviewAttributes::profile_identifier).
-  ///
-  /// `data_directories` lists the webview data directories to look for profiles in. It is only used on Windows,
-  /// where profiles are stored inside the data directory.
-  #[cfg(any(target_os = "macos", target_os = "ios", windows))]
-  #[cfg_attr(docsrs, doc(cfg(any(target_os = "macos", target_os = "ios", windows))))]
-  fn fetch_profile_identifiers<F: FnOnce(Vec<[u8; 16]>) + Send + 'static>(
-    &self,
-    data_directories: Vec<std::path::PathBuf>,
-    cb: F,
-  ) -> Result<()>;
-
-  /// Removes the browsing data profile with the given identifier.
-  ///
-  /// `data_directories` lists the webview data directories to remove the profile from. It is only used on Windows,
-  /// where profiles are stored inside the data directory.
-  #[cfg(any(target_os = "macos", target_os = "ios", windows))]
-  #[cfg_attr(docsrs, doc(cfg(any(target_os = "macos", target_os = "ios", windows))))]
-  fn remove_profile<F: FnOnce(Result<()>) + Send + 'static>(
-    &self,
-    data_directories: Vec<std::path::PathBuf>,
-    profile_identifier: [u8; 16],
-    cb: F,
-  ) -> Result<()>;
 }
 
 pub trait EventLoopProxy<T: UserEvent>: Debug + Clone + Send + Sync {
@@ -731,6 +697,16 @@ pub trait WindowDispatch<T: UserEvent>: Debug + Clone + Send + Sync + Sized + 's
   /// Registers a window event handler.
   fn on_window_event<F: Fn(&WindowEvent) + Send + 'static>(&self, f: F) -> WindowEventId;
 
+  /// Replaces the native UI tree rendered inside this window.
+  fn set_ui(&self, ui: tauri_ui::Ui) -> Result<()>;
+
+  /// Runs a closure with mutable access to the window's native UI tree on the
+  /// main thread.
+  fn with_ui<F: FnOnce(&mut tauri_ui::Ui) + Send + 'static>(&self, f: F) -> Result<()>;
+
+  /// Schedules a redraw of the window's native UI.
+  fn request_redraw(&self) -> Result<()>;
+
   // GETTERS
 
   /// Returns the scale factor that can be used to map logical pixels to physical pixels, and vice versa.
@@ -822,26 +798,6 @@ pub trait WindowDispatch<T: UserEvent>: Debug + Clone + Send + Sync + Sized + 's
 
   /// Returns the list of all the monitors available on the system.
   fn available_monitors(&self) -> Result<Vec<Monitor>>;
-
-  /// Returns the `ApplicationWindow` from gtk crate that is used by this window.
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-  ))]
-  fn gtk_window(&self) -> Result<gtk::ApplicationWindow>;
-
-  /// Returns the vertical [`gtk::Box`] that is added by default as the sole child of this window.
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-  ))]
-  fn default_vbox(&self) -> Result<gtk::Box>;
 
   /// Returns the name of the Android activity associated with this window.
   #[cfg(target_os = "android")]
