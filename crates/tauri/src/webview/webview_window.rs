@@ -2402,12 +2402,10 @@ impl<R: Runtime> WebviewWindow<R> {
 
 /// Webview APIs.
 impl<R: Runtime> WebviewWindow<R> {
-  /// Executes a closure, providing it with the webview handle that is specific to the current platform.
+  /// Executes a closure on the main thread with a [`crate::webview::PlatformWebview`] handle.
   ///
-  /// The closure is executed on the main thread.
-  ///
-  /// Note that `webview2-com`, `webkit2gtk`, `objc2_web_kit` and similar crates may be updated in minor releases of Tauri.
-  /// Therefore it's recommended to pin Tauri to at least a minor version when you're using `with_webview`.
+  /// In the native OpenGL runtime the handle identifies the window that owns
+  /// the OpenGL surface and renders the native UI tree.
   ///
   /// # Examples
   ///
@@ -2417,44 +2415,16 @@ impl<R: Runtime> WebviewWindow<R> {
   /// fn main() {
   ///   tauri::Builder::default()
   ///     .setup(|app| {
-  ///       let main_webview = app.get_webview_window("main").unwrap();
-  ///       main_webview.with_webview(|webview| {
-  ///         #[cfg(target_os = "linux")]
-  ///         {
-  ///           // see <https://docs.rs/webkit2gtk/2.0.0/webkit2gtk/struct.WebView.html>
-  ///           // and <https://docs.rs/webkit2gtk/2.0.0/webkit2gtk/trait.WebViewExt.html>
-  ///           use webkit2gtk::WebViewExt;
-  ///           webview.inner().set_zoom_level(4.);
-  ///         }
-  ///
-  ///         #[cfg(windows)]
-  ///         unsafe {
-  ///           // see <https://docs.rs/webview2-com/0.19.1/webview2_com/Microsoft/Web/WebView2/Win32/struct.ICoreWebView2Controller.html>
-  ///           webview.controller().SetZoomFactor(4.).unwrap();
-  ///         }
-  ///
-  ///         #[cfg(target_os = "macos")]
-  ///         unsafe {
-  ///           let view: &objc2_web_kit::WKWebView = &*webview.inner().cast();
-  ///           let controller: &objc2_web_kit::WKUserContentController = &*webview.controller().cast();
-  ///           let window: &objc2_app_kit::NSWindow = &*webview.ns_window().cast();
-  ///
-  ///           view.setPageZoom(4.);
-  ///           controller.removeAllUserScripts();
-  ///           let bg_color = objc2_app_kit::NSColor::colorWithDeviceRed_green_blue_alpha(0.5, 0.2, 0.4, 1.);
-  ///           window.setBackgroundColor(Some(&bg_color));
-  ///         }
-  ///
-  ///         #[cfg(target_os = "android")]
-  ///         {
-  ///           use jni::objects::JValue;
-  ///           webview.jni_handle().exec(|env, _, webview| {
-  ///             env.call_method(webview, "zoomBy", "(F)V", &[JValue::Float(4.)]).unwrap();
-  ///           })
-  ///         }
-  ///       });
+  ///       let main_window = app.get_webview_window("main").unwrap();
+  ///       main_window.with_webview(|webview| {
+  ///         println!(
+  ///           "native surface of {} (window id {:?})",
+  ///           webview.label(),
+  ///           webview.window_id()
+  ///         );
+  ///       })?;
   ///       Ok(())
-  ///   });
+  ///     });
   /// }
   /// ```
   #[allow(clippy::needless_doctest_main)] // To avoid a large diff
