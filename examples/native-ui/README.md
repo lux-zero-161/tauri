@@ -1,0 +1,32 @@
+# Native UI Example
+
+A complete Tauri application whose interface is built with Rust widgets (`tauri::ui`) and
+rendered directly through OpenGL 3.3 Core — no HTML, CSS, JavaScript, WebView2, WebKitGTK or
+Chromium.
+
+## Run
+
+```sh
+cargo run --manifest-path examples/native-ui/src-tauri/Cargo.toml
+```
+
+The example demonstrates:
+
+* `app.window("main", ...)` and window titles;
+* columns, rows, panels, grids, scroll containers, separators, spacers and image/icon widgets;
+* buttons (all variants), text inputs, checkboxes, radio groups, dropdowns, tooltips, context
+  menus and entrance animations;
+* `#[tauri::command]` functions, managed state (`Mutex<AppState>`) and `generate_handler!`;
+* rebuilding the UI from callbacks via `window.ui(...)`;
+* theme switching at runtime;
+* an optional second window (`NATIVE_UI_MULTI=1`).
+
+## Verification environment variables
+
+| Variable | Effect |
+| --- | --- |
+| `NATIVE_UI_AUTO_EXIT_MS=<ms>` | exits automatically (used by automated runs) |
+| `NATIVE_UI_PAGE=0\|1\|2` | initial page: dashboard, widgets, list |
+| `NATIVE_UI_MULTI=1` | opens a second window |
+| `TAURI_OPENGL_SCREENSHOT=<path.png>` | saves the first rendered frame (debug builds) |
+| `TAURI_OPENGL_SCREENSHOT_DELAY_MS=<ms>` | capture delay (default 900) |
