@@ -67,8 +67,11 @@ no Chromium, no CEF, no WKWebView and no embedded HTML/CSS/JavaScript pipeline.
   caret, checkbox/radio/dropdown selection, scroll offsets, hover/press transitions, focus and
   animation start times) is stored per widget id and survives rebuilds.
 * **Layout engine** (`src/layout.rs`): column/row flex layout with `gap`, `padding`,
-  cross/main axis alignment, `grow` factors, wrapping rows, grids with fixed column counts,
-  scroll containers, explicit sizes and text wrapping. Layout is computed in logical pixels and
+  cross/main axis alignment, `grow`/`fr` factors, wrapping rows, grids with fixed column
+  counts or explicit CSS-like tracks (`px`, `fr`, `percent` via `Ui::grid_tracks`),
+  scroll containers, explicit sizes, `width_percent`/`height_percent` (including auto-height
+  parents resolved against their natural content height), min/max constraints,
+  `absolute(x, y)`, `z_index` and text wrapping. Layout is computed in logical pixels and
   scaled by the window DPI factor.
 * **Widgets**: labels/headings/captions, buttons (primary, secondary, ghost, danger, disabled),
   single-line text inputs with full editing (caret, selection, horizontal scroll, placeholder,
@@ -77,26 +80,36 @@ no Chromium, no CEF, no WKWebView and no embedded HTML/CSS/JavaScript pipeline.
   radio groups, dropdowns with animated popup, tab bars, collapsible sections, modal dialogs
   (scrim + centered panel + close on Escape/backdrop), animated spinners, images
   (file / encoded bytes / raw RGBA8 with Stretch / Contain / Cover fitting), 19 procedural
-  icons, tooltips (550 ms hover delay), context menus with separators and checkable items
-  (right click / keyboard), panels, separators, spacers, scroll containers with draggable
-  scrollbars and entrance animations (fade, slide X/Y, scale), linear gradients on containers
-  and panels, z-index stacking order, weighted grid templates (`grid_template`).
+  icons, tooltips (550 ms hover delay), context menus with separators, checkable items and
+  nested submenus (right click / keyboard), panels, separators, spacers, scroll containers
+  with draggable scrollbars and entrance animations (fade, slide X/Y, scale), linear
+  gradients on containers and panels, z-index stacking order, weighted/fr/px/percent grid
+  templates, rich text spans (color/weight/font), in-window menu bars, sortable-free data
+  tables, tree views with expand/collapse, virtualized fixed-height lists (paint only visible
+  rows), stacked toast notifications (fade in/out), frosted-glass backdrop blur panels and
+  custom-painted widgets (`Ui::custom` receives a `Painter` with rect/gradient/text/icon
+  primitives and the raw `glow::Context` escape hatch).
 * **Input**: pointer move/press/release/wheel, keyboard text and named keys (Enter, Space,
   Backspace, Delete, Tab/Shift+Tab focus traversal, Escape, arrows, Home/End, word-wise
   Ctrl+arrows, Ctrl+A/C/X/V/Z/Y shortcuts), Shift selection and mouse-drag/double-click word
   selection, IME composition preview (preedit) and commit, single-touch input mapped to
-  pointer events, modifiers, focus loss, scroll clipping aware hit testing, DPI-aware
-  coordinate conversion, hand cursor on interactive controls.
+  pointer events, file drag-and-drop forwarded as Tauri `DragDropEvent`s, modifiers, focus
+  loss, scroll clipping aware hit testing, DPI-aware coordinate conversion, hand cursor on
+  interactive controls.
 * **OpenGL renderer** (`src/render/`):
   * OpenGL 3.3 Core shader pair (`#version 330 core`), single batched vertex/index stream.
-  * Rounded rectangles, borders, linear gradients (horizontal/vertical) and soft drop
-    shadows evaluated analytically with a signed distance field in the fragment shader
-    (anti-aliased with `fwidth`).
+  * Rounded rectangles, borders, linear gradients (horizontal/vertical), soft drop
+    shadows and 5×5 Gaussian backdrop blur evaluated analytically in the fragment shader
+    (anti-aliased with `fwidth`). Backdrop blur copies the current framebuffer into a
+    secondary texture and samples it behind rounded containers.
   * Sibling paint order honours `z_index` (painting and hit-testing).
   * Shared 2048×2048 RGBA texture atlas (shelf allocator) for rasterized glyphs, icons and
     images; white pixel reserved for untextured shapes.
-  * `fontdue` glyph rasterization with a glyph cache keyed by font id, character and
-    quarter-pixel size; weight synthesis by sub-pixel overdraw.
+  * Font pipeline: `fontdue` glyph rasterization with lazy fallback chains (system symbol,
+    Indic and emoji fonts are loaded on demand when a glyph is missing), `rustybuzz` +
+    `unicode-bidi` shaping for Arabic/Hebrew/Indic/Thai/combining/emoji text, and `swash`
+    for color emoji bitmap/outline glyphs. The glyph cache is keyed by font id, glyph id and
+    quarter-pixel size; weight synthesis uses sub-pixel overdraw.
   * `image` decoding for images.
   * Scissor-stack clipping for scroll containers and text fields; batches are flushed only
     when the scissor changes, so a typical frame is one to a few draw calls.
@@ -105,13 +118,31 @@ no Chromium, no CEF, no WKWebView and no embedded HTML/CSS/JavaScript pipeline.
   * Offscreen `Framebuffer` helper (`Framebuffer::new`, `resize`, `bind`, `destroy`) and
     `Renderer::render_to_framebuffer`, plus `Renderer::save_screenshot` /
     `Renderer::read_pixels` diagnostics.
+  * Partial redraw: `Ui::invalidate_rect` / `Ui::take_dirty_state` collect damaged logical
+    regions and `Renderer::render_region` / `Renderer::render_dirty` redraw only the
+    scissored dirty bounding region into a persistent framebuffer or preserved back buffer.
+    The runtime still issues full frames by default; partial redraw is opt-in.
   * Atlas reset: when the atlas fills up, glyph/icon/image caches are cleared and the atlas
     is recreated automatically instead of dropping content permanently.
   * Per-widget font families via `Ui::with_font("Family", ...)` or `Response::font("Family")`
     (fonts registered with `Ui::load_font`); layout, wrapping and rendering all honour the
     selected font.
   * Per-frame `RendererStats`: draw calls, vertices, indices, glyph cache hits, rasterized
-    glyphs, decoded images, frame counter and CPU frame time.
+    glyphs, decoded images, frame counter, CPU frame time, GPU frame time from a two-slot
+    `GL_TIME_ELAPSED` query ring (`gpu_timer_available`, `gpu_frame_ms`), partial frame
+    count/redrawn pixels and custom widget count.
+
+### Accessibility
+
+* `Ui::accessibility_tree()` builds a semantic tree (`AccessibilityNode`,
+  `AccessibilityRole`) from the widget tree with roles, labels, values, logical bounds,
+  focus/disabled/checked/selected/expanded states, numeric values and modal dialog roots.
+* With the default `accesskit` feature, `Ui::accesskit_tree_update()` converts that tree to
+  an `accesskit::TreeUpdate`. The OpenGL runtime creates an `accesskit_winit::Adapter`
+  for each window (before it is shown), forwards winit events, serves initial tree requests
+  and pushes updates after frames. Set `TAURI_OPENGL_ACCESSKIT=0` to disable the adapter.
+* Reading the semantic tree / screen-reader navigation is wired; activating controls through
+  AccessKit `ActionRequested` actions is not yet mapped back into UI input.
 
 ### `crates/tauri-runtime-opengl` – winit/glutin runtime
 
@@ -127,7 +158,8 @@ no Chromium, no CEF, no WKWebView and no embedded HTML/CSS/JavaScript pipeline.
   event loop (blocking getters use a reply channel).
 * Window event mapping: close requests (with Tauri's `CloseRequested` prevention channel),
   resize, move, focus, DPI scale changes, theme changes, cursor movement/buttons/wheel,
-  keyboard input, redraws.
+  keyboard input, IME preedit/commit, single-touch pointer events, file drag-and-drop
+  (`DragDropEvent` Enter/Drop/Leave), redraws, and AccessKit accessibility events.
 * Window management: title, size/position/constraints, decorations, visibility, maximize /
   minimize / fullscreen, always-on-top/bottom, cursor icon/grab/visibility, icons, drag and
   resize dragging, user attention, content protection, theme, background color.
@@ -260,31 +292,33 @@ in the UI.
   WebView2/WebKitGTK/WKWebView `PlatformWebview` accessors.
 * No mobile support (Android/iOS runtime code removed).
 * Linux/macOS: see platform status below.
-* Custom UI widgets are not extensible with custom shaders yet; the renderer is fixed to the
-  built-in widget set.
-* Layout supports `width_percent`, `height_percent` (when the parent has a definite
-  height), `min/max` constraints, `absolute(x, y)`, `z_index` and weighted grid templates,
-  but no `fr`-unit syntax, no percentage heights in auto-sized parents, and no CSS-style
-  flex-basis/shrink controls.
-* Text input selection, clipboard (Ctrl+C/X/V via `arboard`), undo/redo, multi-line text
-  areas, masked password inputs and IME commit/preedit are supported; there is no rich text,
-  grapheme-cluster-aware editing, drag-and-drop text editing or per-selection styling.
-* Labels are not selectable and there is no text shaping for complex scripts (fontdue has no
-  BiDi/Arabic/Indic shaping) and no color emoji; custom fonts must be TTF/OTF registered via
-  `Ui::load_font` and there is no per-glyph fallback chain.
-* Images are packed into the 2048×2048 atlas, so a single image larger than the atlas is
-  skipped; no SVG loader, no async image decoding.
-* There are no table/tree-view/virtualized-list widgets yet (use a scroll container for
-  moderate lists), no toast/snackbar helper, no in-window menu bar, and context menus have
-  separators and checkable items but no nested submenus.
+* Custom widgets are supported through `Ui::custom` / `Ui::custom_with` and a
+  `Painter` with primitives plus raw `glow` access, but there is no declarative custom
+  shader/material registration API in the batched pipeline.
+* Layout supports `fr` track syntax, px/percent/fr grid tracks, `height_percent` in definite
+  and auto-height parents (auto parents resolve against natural content height), min/max
+  constraints, absolute positioning and `z_index`; there is no CSS-style flex-basis/shrink
+  or full CSS grid template syntax.
+* Text inputs support selection, clipboard, undo/redo, IME preedit/commit and multi-line
+  editing; editing is character/byte-boundary based, not grapheme-cluster aware, and there
+  is no drag-and-drop text editing or rich-text inline editing.
+* Complex shaping covers Arabic/Hebrew/Indic/Thai/combining/emoji via rustybuzz +
+  unicode-bidi with lazy font fallback chains and color emoji via swash; there is no
+  variable-font axis/italic styling, per-character font-feature control or full BiDi layout
+  of multi-paragraph rich text beyond per-line reordering.
+* Tables, tree views, virtualized lists (fixed-height rows with label callbacks) and toasts
+  are provided; there is no table sorting/column resizing/variable-height virtualization,
+  no multi-selection, and tree views use built-in row rendering.
 * File drag-and-drop is forwarded as Tauri `DragDropEvent`s (Enter/Drop/Leave) and single
   touch is mapped to pointer input; multi-touch gestures, pen pressure and OLE drop targets
   with custom drop effects are not implemented.
-* No blur/backdrop filters, custom shader/widget extension point or dirty-region partial
-  redraws; the whole tree is re-rendered each frame (only visible scissored fragments are
-  shaded).
-* No accessibility tree (AccessKit/screen readers) and no reduced-motion/high-contrast
-  integration.
+* Backdrop blur is a single-pass Gaussian blur of a framebuffer copy; there are no arbitrary
+  multi-pass post-processing filters, saturation/contrast filters or dirty-region automatic
+  runtime scheduling (partial redraw API exists but the runtime renders full frames by
+  default; GPU timer queries may be unavailable on some drivers).
+* Accessibility exposes a semantic tree and AccessKit `TreeUpdate` plus a winit adapter for
+  tree reads; AccessKit action requests are not yet routed back into UI callbacks, and
+  reduced-motion/high-contrast system preferences are not integrated.
 * Linux/macOS remain unverified in this environment (see platform status below).
 * Taskbar badge/overlay/progress-bar, skip-taskbar, window shadow toggle, `set_enabled`,
   visible-on-all-workspaces and macOS title-bar style setters are no-ops (logged at debug).
@@ -302,7 +336,7 @@ in the UI.
 
 | Platform | Status |
 | --- | --- |
-| **Windows 10/11 (x64, MSVC)** | **Built, run and verified** in this environment (rustc 1.100.0): OpenGL 3.3 Core context creation, rendering, DPI scale 1.0, mouse clicks on buttons/checkboxes/text input/dropdown/tabs/collapsible headers/modal dialogs, mouse-wheel scrolling, callback-driven UI rebuilds, Rust command execution, managed state, two simultaneous windows, clean exit. Verified with the `tauri-runtime-opengl` smoke example, `tauri-ui` unit/integration tests (34 tests), `tauri` library tests (95 tests) and the `examples/native-ui` application (screenshots of all pages, real mouse clicks and wheel scrolling, plus a Release build and run). |
+| **Windows 10/11 (x64, MSVC)** | **Built, run and verified** in this environment (rustc 1.100.0): OpenGL 3.3 Core context creation, rendering, DPI scale 1.0, mouse clicks on buttons/checkboxes/text input/dropdown/tabs/collapsible headers/modal dialogs/menu bar/table rows/tree rows/virtual list rows, mouse-wheel scrolling, callback-driven UI rebuilds, Rust command execution, managed state, two simultaneous windows, AccessKit adapter creation, crisp color emoji/shaped Arabic+Devanagari text, frosted backdrop blur, custom painter and toast rendering, clean exit. Verified with the `tauri-runtime-opengl` smoke example, `tauri-ui` unit/integration tests (3 unit + 39 integration), `tauri` library tests (95 tests) and the `examples/native-ui` application (screenshots of all pages including the advanced page, real mouse clicks and wheel scrolling, plus a Release build and run). |
 | **Linux (X11 / Wayland)** | Code paths are written against winit/glutin (GLX/EGL) and the platform-specific GTK menu/window code was removed, but it has **not been built or tested** here (no Linux toolchain/display in this environment). Treat as experimental until CI or a local Linux build verifies it. |
 | **macOS** | Code paths use winit/glutin (CGL) and existing AppKit window helpers, but it has **not been built or tested** here. Treat as experimental until built and verified on a Mac. |
 
@@ -315,9 +349,11 @@ verification when the workflow runs).
 ## 6. Testing
 
 ```powershell
-# UI engine tests (34 tests: layout, hit-testing, text editing/selection/undo/IME,
-# text area/password, switch, slider, tabs, collapsible, modal, spinner, percent/min/max/
-# absolute layout, image fit, custom fonts, scrolling, animations)
+# UI engine tests (3 unit + 39 integration tests: layout, grid tracks/fr/percent,
+# height_percent auto parents, hit-testing/z-index, text editing/selection/undo/IME,
+# text area/password, switch, slider, tabs, collapsible, modal, spinner, submenus,
+# menu bar, table, tree view, virtual list, toasts, rich text, custom widgets, image fit,
+# custom fonts and shaping, scrolling, animations, accessibility tree, dirty regions)
 cargo test -p tauri-ui
 
 # Runtime unit tests (window builder conversion, themes, constraints)

@@ -23,7 +23,10 @@ use crate::{
   geometry::{FontWeight, Rect, TextAlign},
   theme::Theme,
   ui::{NodeState, Ui},
-  widget::{AnimationKind, ButtonKind, Icon, ImageFit, ImageSource, Node, WidgetId, WidgetKind},
+  widget::{
+    AnimationKind, ButtonKind, Icon, ImageFit, ImageSource, MENUBAR_H, Node, TABLE_HEADER_H,
+    TABLE_ROW_H, TREE_ROW_H, WidgetId, WidgetKind, flatten_tree,
+  },
 };
 use atlas::{Atlas, AtlasRegion};
 
@@ -65,6 +68,8 @@ in vec4 v_params;
 in vec4 v_border;
 
 uniform sampler2D u_tex;
+uniform sampler2D u_backdrop;
+uniform vec2 u_viewport;
 
 out vec4 frag;
 
@@ -77,6 +82,33 @@ float sd_round_box(vec2 p, vec2 half_size, float r) {
 void main() {
   float mode = v_params.z;
   vec4 tex = texture(u_tex, v_uv);
+
+  if (mode > 3.5) {
+    // Backdrop blur: sample the copied framebuffer with a 5x5 gaussian kernel.
+    vec2 centerB = v_rect.xy + v_rect.zw * 0.5;
+    vec2 halfB = v_rect.zw * 0.5;
+    float dB = sd_round_box(v_pos - centerB, halfB, v_params.x);
+    float aaB = max(fwidth(dB), 0.75);
+    float maskB = 1.0 - smoothstep(-aaB, aaB, dB);
+    vec2 uvB = v_pos / max(u_viewport, vec2(1.0));
+    uvB.y = 1.0 - uvB.y;
+    float spread = v_params.w / max(u_viewport.x, 1.0);
+    float spreadY = v_params.w / max(u_viewport.y, 1.0);
+    vec3 acc = vec3(0.0);
+    float wsum = 0.0;
+    for (int gy = -2; gy <= 2; gy++) {
+      for (int gx = -2; gx <= 2; gx++) {
+        float w = float(3 - abs(gx)) * float(3 - abs(gy));
+        vec2 off = vec2(float(gx) * spread * 0.5, float(gy) * spreadY * 0.5);
+        acc += texture(u_backdrop, clamp(uvB + off, vec2(0.0), vec2(1.0))).rgb * w;
+        wsum += w;
+      }
+    }
+    vec3 blurred = acc / max(wsum, 1.0);
+    vec3 tinted = mix(blurred, v_color.rgb, v_color.a);
+    frag = vec4(tinted, maskB * max(0.92, v_color.a));
+    return;
+  }
 
   if (mode > 2.5) {
     vec2 centerG = v_rect.xy + v_rect.zw * 0.5;
@@ -165,6 +197,17 @@ pub struct RendererStats {
   pub frames: u64,
   /// CPU time spent building and submitting the last frame, in milliseconds.
   pub last_frame_ms: f32,
+  /// GPU time of the last completed frame measured with a GL timer query,
+  /// in milliseconds (0 when timer queries are unavailable).
+  pub gpu_frame_ms: f32,
+  /// Whether the GL context supports `TIME_ELAPSED` queries.
+  pub gpu_timer_available: bool,
+  /// Number of frames rendered with a partial (dirty-region) scissor.
+  pub partial_frames: u64,
+  /// Number of pixels redrawn during the last frame.
+  pub redrawn_pixels: u64,
+  /// Number of custom widgets painted during the last frame.
+  pub custom_widgets: u32,
 }
 
 #[repr(C)]
@@ -205,11 +248,160 @@ struct CachedGlyph {
   ymin: f32,
   width: f32,
   height: f32,
+  is_color: bool,
 }
 
 struct CachedImage {
   key: u64,
   region: Option<AtlasRegion>,
+}
+
+struct ColorGlyphRaster {
+  rgba: Vec<u8>,
+  width: u32,
+  height: u32,
+  left: i32,
+  top: i32,
+}
+
+fn rasterize_color_glyph(font_data: &[u8], glyph_id: u16, px: f32) -> Option<ColorGlyphRaster> {
+  use swash::scale::image::{Content, Image};
+  use swash::scale::{Render, ScaleContext, Source, StrikeWith};
+  let mut context = ScaleContext::new();
+  let font = swash::FontRef::from_index(font_data, 0)?;
+  let mut scaler = context.builder(font).size(px).hint(false).build();
+  let sources = [
+    Source::ColorOutline(0),
+    Source::ColorBitmap(StrikeWith::BestFit),
+  ];
+  let render = Render::new(&sources);
+  let mut image = Image::new();
+  if !render.render_into(&mut scaler, glyph_id, &mut image) {
+    return None;
+  }
+  if image.data.is_empty() || image.placement.width == 0 || image.placement.height == 0 {
+    return None;
+  }
+  let rgba = match image.content {
+    Content::Color => image.data,
+    Content::Mask => {
+      let mut out = Vec::with_capacity(image.data.len() * 4);
+      for a in &image.data {
+        out.extend_from_slice(&[255, 255, 255, *a]);
+      }
+      out
+    }
+    Content::SubpixelMask => return None,
+  };
+  Some(ColorGlyphRaster {
+    rgba,
+    width: image.placement.width,
+    height: image.placement.height,
+    left: image.placement.left,
+    top: image.placement.top,
+  })
+}
+
+/// Drawing context passed to custom widgets created with
+/// [`Ui::custom`](crate::Ui::custom). All coordinates are physical pixels in
+/// the framebuffer; use [`Painter::scale`] to convert logical pixels.
+pub struct Painter<'r, 'g, 'f, 't> {
+  renderer: &'r mut Renderer,
+  gl: &'g glow::Context,
+  fonts: &'f mut FontStore,
+  theme: &'t Theme,
+  rect: Rect,
+  scale: f32,
+  alpha: f32,
+}
+
+impl Painter<'_, '_, '_, '_> {
+  /// The widget's bounding rectangle in physical pixels.
+  pub fn rect(&self) -> Rect {
+    self.rect
+  }
+
+  /// Inherited opacity multiplier.
+  pub fn alpha(&self) -> f32 {
+    self.alpha
+  }
+
+  /// DPI scale factor (physical pixels per logical pixel).
+  pub fn scale(&self) -> f32 {
+    self.scale
+  }
+
+  /// Current theme colors.
+  pub fn theme(&self) -> &Theme {
+    self.theme
+  }
+
+  /// Raw OpenGL context. Call [`Painter::flush`] before issuing custom GL
+  /// commands and restore any GL state you change.
+  pub fn gl(&self) -> &glow::Context {
+    self.gl
+  }
+
+  /// Flushes the batched geometry accumulated so far.
+  pub fn flush(&mut self) {
+    self.renderer.flush(self.gl);
+  }
+
+  /// Fills a rectangle (physical pixels).
+  pub fn fill(&mut self, rect: Rect, color: Color) {
+    self
+      .renderer
+      .rounded_rect(rect, color.fade(self.alpha), 0.0, 0.0, Color::TRANSPARENT);
+  }
+
+  /// Fills a rounded rectangle (physical pixels).
+  pub fn fill_rounded(&mut self, rect: Rect, color: Color, radius: f32) {
+    self.renderer.rounded_rect(
+      rect,
+      color.fade(self.alpha),
+      radius,
+      0.0,
+      Color::TRANSPARENT,
+    );
+  }
+
+  /// Fills a rounded rectangle with a linear gradient.
+  pub fn gradient(&mut self, rect: Rect, start: Color, end: Color, vertical: bool, radius: f32) {
+    self.renderer.gradient_rect(
+      rect,
+      start.fade(self.alpha),
+      end.fade(self.alpha),
+      radius,
+      vertical,
+    );
+  }
+
+  /// Draws text and returns its advance width in physical pixels.
+  #[allow(clippy::too_many_arguments)]
+  pub fn text(
+    &mut self,
+    text: &str,
+    x: f32,
+    baseline: f32,
+    size_px: f32,
+    color: Color,
+    weight: FontWeight,
+  ) -> f32 {
+    self.renderer.draw_text(
+      self.gl, self.fonts, text, x, baseline, size_px, color, weight, self.alpha, 0.0,
+    )
+  }
+
+  /// Draws a built-in icon scaled into `rect`.
+  pub fn icon(&mut self, icon: Icon, rect: Rect, color: Color) -> bool {
+    let Some(region) = self.renderer.ensure_icon(self.gl, icon) else {
+      return false;
+    };
+    self
+      .renderer
+      .textured_rect(rect, region, color.fade(self.alpha), 0.0);
+    true
+  }
 }
 
 /// GPU renderer for [`Ui`] trees.
@@ -224,7 +416,7 @@ pub struct Renderer {
   uniform_tex: Option<glow::UniformLocation>,
   vertices: Vec<Vertex>,
   indices: Vec<u32>,
-  glyph_cache: HashMap<(u32, char, u32), CachedGlyph>,
+  glyph_cache: HashMap<(u32, u16, u32), CachedGlyph>,
   icon_cache: HashMap<Icon, AtlasRegion>,
   image_cache: HashMap<WidgetId, CachedImage>,
   scissor_stack: Vec<Rect>,
@@ -233,6 +425,12 @@ pub struct Renderer {
   now: Instant,
   started: Instant,
   active_font: Option<String>,
+  uniform_backdrop: Option<glow::UniformLocation>,
+  backdrop_texture: Option<glow::Texture>,
+  backdrop_size: (u32, u32),
+  queries: [Option<glow::Query>; 2],
+  query_slot: usize,
+  query_active: bool,
   stats: RendererStats,
 }
 
@@ -437,6 +635,19 @@ impl Renderer {
       let atlas = Atlas::new(gl, options.atlas_size.max(64))?;
       let uniform_viewport = gl.get_uniform_location(program, "u_viewport");
       let uniform_tex = gl.get_uniform_location(program, "u_tex");
+      let uniform_backdrop = gl.get_uniform_location(program, "u_backdrop");
+      let mut queries: [Option<glow::Query>; 2] = [None, None];
+      let mut gpu_timer_available = false;
+      for slot in &mut queries {
+        if let Ok(query) = gl.create_query() {
+          *slot = Some(query);
+          gpu_timer_available = true;
+        } else {
+          break;
+        }
+      }
+      let mut stats = RendererStats::default();
+      stats.gpu_timer_available = gpu_timer_available;
 
       Ok(Self {
         program,
@@ -458,7 +669,13 @@ impl Renderer {
         now: Instant::now(),
         started: Instant::now(),
         active_font: None,
-        stats: RendererStats::default(),
+        uniform_backdrop,
+        backdrop_texture: None,
+        backdrop_size: (0, 0),
+        queries,
+        query_slot: 0,
+        query_active: false,
+        stats,
       })
     }
   }
@@ -515,6 +732,12 @@ impl Renderer {
       gl.delete_buffer(self.vbo);
       gl.delete_buffer(self.ibo);
       gl.delete_texture(self.atlas.texture);
+      if let Some(tex) = self.backdrop_texture.take() {
+        gl.delete_texture(tex);
+      }
+      for query in self.queries.iter_mut().flatten() {
+        gl.delete_query(*query);
+      }
     }
   }
 
@@ -550,6 +773,83 @@ impl Renderer {
     width: u32,
     height: u32,
   ) {
+    self.render_impl(gl, ui, now, width, height, None);
+  }
+
+  /// Renders only the given region (in physical pixels) into the currently
+  /// bound framebuffer. The framebuffer contents outside the region are
+  /// preserved, which enables partial/dirty-region redraws when the platform
+  /// keeps its back buffer between frames (or when rendering to a persistent
+  /// framebuffer such as [`Framebuffer`]).
+  pub fn render_region(
+    &mut self,
+    gl: &glow::Context,
+    ui: &Ui,
+    now: Instant,
+    width: u32,
+    height: u32,
+    region: Rect,
+  ) {
+    let clipped = Rect::new(
+      region.x.max(0.0),
+      region.y.max(0.0),
+      region.width.max(0.0),
+      region.height.max(0.0),
+    )
+    .intersection(Rect::new(0.0, 0.0, width as f32, height as f32));
+    if clipped.is_empty() {
+      return;
+    }
+    self.render_impl(gl, ui, now, width, height, Some(clipped));
+  }
+
+  /// Renders the bounding box of several dirty regions (physical pixels).
+  /// Returns `false` when `rects` is empty or fully off-screen.
+  pub fn render_dirty(
+    &mut self,
+    gl: &glow::Context,
+    ui: &Ui,
+    now: Instant,
+    width: u32,
+    height: u32,
+    rects: &[Rect],
+  ) -> bool {
+    let mut bounds: Option<Rect> = None;
+    for rect in rects {
+      if rect.is_empty() {
+        continue;
+      }
+      bounds = Some(match bounds {
+        Some(b) => {
+          let x0 = b.x.min(rect.x);
+          let y0 = b.y.min(rect.y);
+          let x1 = b.right().max(rect.right());
+          let y1 = b.bottom().max(rect.bottom());
+          Rect::new(x0, y0, x1 - x0, y1 - y0)
+        }
+        None => *rect,
+      });
+    }
+    let Some(bounds) = bounds else {
+      return false;
+    };
+    let clipped = bounds.intersection(Rect::new(0.0, 0.0, width as f32, height as f32));
+    if clipped.is_empty() {
+      return false;
+    }
+    self.render_impl(gl, ui, now, width, height, Some(clipped));
+    true
+  }
+
+  fn render_impl(
+    &mut self,
+    gl: &glow::Context,
+    ui: &Ui,
+    now: Instant,
+    width: u32,
+    height: u32,
+    region: Option<Rect>,
+  ) {
     let start = Instant::now();
     self.stats.draw_calls = 0;
     self.stats.vertices = 0;
@@ -557,7 +857,15 @@ impl Renderer {
     self.stats.glyphs_rasterized = 0;
     self.stats.glyph_cache_hits = 0;
     self.stats.images_loaded = 0;
+    self.stats.custom_widgets = 0;
     self.stats.frames += 1;
+    self.stats.redrawn_pixels = match region {
+      Some(r) => (r.width * r.height) as u64,
+      None => width as u64 * height as u64,
+    };
+    if region.is_some() {
+      self.stats.partial_frames += 1;
+    }
     self.vertices.clear();
     self.indices.clear();
     self.scissor_stack.clear();
@@ -565,15 +873,40 @@ impl Renderer {
     self.scale = ui.scale.max(0.1) as f32;
     self.now = now;
 
+    // Poll the timer query issued two frames ago and start a new one.
+    self.query_active = false;
+    unsafe {
+      if let Some(Some(query)) = self.queries.get(self.query_slot) {
+        let available = gl.get_query_parameter_u32(*query, glow::QUERY_RESULT_AVAILABLE);
+        if available != 0 {
+          let ns = gl.get_query_parameter_u32(*query, glow::QUERY_RESULT) as f32;
+          self.stats.gpu_frame_ms = ns / 1_000_000.0;
+        }
+      }
+      self.query_slot = (self.query_slot + 1) % 2;
+    }
+    // The two-slot ring guarantees the selected query finished two frames ago.
+    unsafe {
+      if let Some(Some(query)) = self.queries.get(self.query_slot).copied() {
+        gl.begin_query(glow::TIME_ELAPSED, query);
+        self.query_active = true;
+      }
+    }
+
     unsafe {
       gl.viewport(0, 0, width as i32, height as i32);
       gl.disable(glow::DEPTH_TEST);
       gl.disable(glow::CULL_FACE);
-      gl.disable(glow::SCISSOR_TEST);
       gl.enable(glow::BLEND);
       gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
       let bg = ui.theme.background;
       gl.clear_color(bg.r, bg.g, bg.b, bg.a);
+      if let Some(region) = region {
+        self.scissor_stack.push(region);
+        self.set_scissor(gl, Some(region));
+      } else {
+        gl.disable(glow::SCISSOR_TEST);
+      }
       gl.clear(glow::COLOR_BUFFER_BIT);
       gl.use_program(Some(self.program));
       gl.uniform_2_f32(
@@ -582,8 +915,14 @@ impl Renderer {
         self.viewport.1,
       );
       gl.uniform_1_i32(self.uniform_tex.as_ref(), 0);
+      gl.uniform_1_i32(self.uniform_backdrop.as_ref(), 1);
       gl.active_texture(glow::TEXTURE0);
       gl.bind_texture(glow::TEXTURE_2D, Some(self.atlas.texture));
+      if let Some(tex) = self.backdrop_texture {
+        gl.active_texture(glow::TEXTURE1);
+        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+        gl.active_texture(glow::TEXTURE0);
+      }
       gl.bind_vertex_array(Some(self.vao));
     }
 
@@ -615,6 +954,10 @@ impl Renderer {
     self.flush(gl);
 
     unsafe {
+      if self.query_active {
+        gl.end_query(glow::TIME_ELAPSED);
+        self.query_active = false;
+      }
       gl.bind_vertex_array(None);
       gl.disable(glow::SCISSOR_TEST);
     }
@@ -778,6 +1121,168 @@ impl Renderer {
     self.push_quad(rect, uv, start, radius_px, flag, end, 3.0, 0.0);
   }
 
+  fn ensure_backdrop(&mut self, gl: &glow::Context) {
+    let (w, h) = (
+      self.viewport.0.max(1.0) as u32,
+      self.viewport.1.max(1.0) as u32,
+    );
+    if self.backdrop_texture.is_some() && self.backdrop_size == (w, h) {
+      return;
+    }
+    unsafe {
+      if let Some(old) = self.backdrop_texture.take() {
+        gl.delete_texture(old);
+      }
+      match gl.create_texture() {
+        Ok(tex) => {
+          gl.active_texture(glow::TEXTURE1);
+          gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+          gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_MIN_FILTER,
+            glow::LINEAR as i32,
+          );
+          gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_MAG_FILTER,
+            glow::LINEAR as i32,
+          );
+          gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_WRAP_S,
+            glow::CLAMP_TO_EDGE as i32,
+          );
+          gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_WRAP_T,
+            glow::CLAMP_TO_EDGE as i32,
+          );
+          gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            glow::RGBA8 as i32,
+            w as i32,
+            h as i32,
+            0,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            glow::PixelUnpackData::Slice(None),
+          );
+          gl.active_texture(glow::TEXTURE0);
+          self.backdrop_texture = Some(tex);
+          self.backdrop_size = (w, h);
+        }
+        Err(err) => {
+          log::warn!("tauri-ui: failed to create backdrop texture: {err}");
+        }
+      }
+    }
+  }
+
+  fn copy_backdrop(&mut self, gl: &glow::Context) {
+    self.flush(gl);
+    self.ensure_backdrop(gl);
+    let Some(tex) = self.backdrop_texture else {
+      return;
+    };
+    let (w, h) = self.backdrop_size;
+    unsafe {
+      gl.active_texture(glow::TEXTURE1);
+      gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+      gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, 0, 0, w as i32, h as i32);
+      gl.active_texture(glow::TEXTURE0);
+      gl.bind_texture(glow::TEXTURE_2D, Some(self.atlas.texture));
+    }
+  }
+
+  fn backdrop_blur(
+    &mut self,
+    gl: &glow::Context,
+    rect: Rect,
+    radius_px: f32,
+    strength_px: f32,
+    alpha: f32,
+    tint: Option<Color>,
+  ) {
+    self.copy_backdrop(gl);
+    let tint = tint
+      .unwrap_or(Color::rgba(0.12, 0.15, 0.2, 0.4))
+      .with_alpha(0.55)
+      .fade(alpha);
+    let uv = self.white_uv();
+    self.push_quad(
+      rect,
+      uv,
+      tint,
+      radius_px,
+      0.0,
+      Color::TRANSPARENT,
+      4.0,
+      strength_px.max(1.0),
+    );
+  }
+
+  fn paint_surface(
+    &mut self,
+    gl: &glow::Context,
+    rect: Rect,
+    style: &crate::widget::NodeStyle,
+    radius: f32,
+    alpha: f32,
+    theme: &Theme,
+  ) {
+    let s = self.scale;
+    let border = style.border_color.unwrap_or(theme.border);
+    if style.backdrop_blur > 0.0 {
+      self.backdrop_blur(
+        gl,
+        rect,
+        radius,
+        style.backdrop_blur * s,
+        alpha,
+        style.background.or(Some(theme.surface.with_alpha(0.5))),
+      );
+      if style.border_width > 0.0 {
+        self.rounded_rect(
+          rect,
+          Color::TRANSPARENT,
+          radius,
+          style.border_width * s,
+          border.fade(alpha),
+        );
+      }
+      return;
+    }
+    if let Some((start, end, vertical)) = style.gradient {
+      self.gradient_rect(rect, start.fade(alpha), end.fade(alpha), radius, vertical);
+      if style.border_width > 0.0 {
+        self.rounded_rect(
+          rect,
+          Color::TRANSPARENT,
+          radius,
+          style.border_width * s,
+          border.fade(alpha),
+        );
+      }
+    } else if let Some(bg) = style.background {
+      self.rounded_rect(
+        rect,
+        bg.fade(alpha),
+        radius,
+        style.border_width * s,
+        border.fade(alpha),
+      );
+    } else if style.border_width > 0.0 {
+      self.rounded_rect(
+        rect,
+        Color::TRANSPARENT,
+        radius,
+        style.border_width * s,
+        border.fade(alpha),
+      );
+    }
+  }
+
   fn drop_shadow(&mut self, rect: Rect, radius_px: f32, color: Color, alpha: f32) {
     let blur = 14.0 * self.scale;
     let spread = 1.5 * self.scale;
@@ -819,27 +1324,55 @@ impl Renderer {
   // Glyphs and text
   // -------------------------------------------------------------------
 
-  fn glyph_key(font_id: u32, ch: char, px: f32) -> (u32, char, u32) {
-    (font_id, ch, (FontStore::quantize_px(px) * 4.0) as u32)
+  fn glyph_key(font_id: u32, glyph_id: u16, px: f32) -> (u32, u16, u32) {
+    (font_id, glyph_id, (FontStore::quantize_px(px) * 4.0) as u32)
   }
 
-  fn ensure_glyph(
+  fn ensure_glyph_index(
     &mut self,
     gl: &glow::Context,
     fonts: &mut FontStore,
-    font: Option<&str>,
-    ch: char,
+    font_id: u32,
+    glyph_id: u16,
     px: f32,
   ) -> Option<CachedGlyph> {
     let px = FontStore::quantize_px(px);
-    let entry = fonts.entry(font)?;
-    let font_id = entry.id;
-    let key = Self::glyph_key(font_id, ch, px);
+    let key = Self::glyph_key(font_id, glyph_id, px);
     if let Some(glyph) = self.glyph_cache.get(&key) {
       self.stats.glyph_cache_hits += 1;
       return Some(*glyph);
     }
-    let (metrics, bitmap) = fonts.entry(font)?.font.rasterize(ch, px);
+    let entry = fonts.entry_by_id(font_id)?;
+    let advance = entry.font.rasterize_indexed(glyph_id, px).0.advance_width;
+    // Color emoji / color bitmap glyphs are rasterized through swash.
+    if entry.color_candidate {
+      if let Some(color) = rasterize_color_glyph(&entry.data, glyph_id, px) {
+        let rgba = color.rgba;
+        let (padded, pw, ph) = Atlas::padded(color.width, color.height, &rgba);
+        let region = self.alloc_atlas(gl, pw, ph).map(|outer| {
+          self.atlas.upload(gl, outer, &padded);
+          AtlasRegion {
+            x: outer.x + 1,
+            y: outer.y + 1,
+            w: color.width,
+            h: color.height,
+          }
+        });
+        let glyph = CachedGlyph {
+          region,
+          advance,
+          xmin: color.left as f32,
+          ymin: color.top as f32 - color.height as f32,
+          width: color.width as f32,
+          height: color.height as f32,
+          is_color: true,
+        };
+        self.glyph_cache.insert(key, glyph);
+        self.stats.glyphs_rasterized += 1;
+        return Some(glyph);
+      }
+    }
+    let (metrics, bitmap) = entry.font.rasterize_indexed(glyph_id, px);
     let mut region = None;
     if metrics.width > 0 && metrics.height > 0 && metrics.width <= 1000 && metrics.height <= 1000 {
       let mut rgba = Vec::with_capacity(bitmap.len() * 4);
@@ -859,11 +1392,12 @@ impl Renderer {
     }
     let glyph = CachedGlyph {
       region,
-      advance: metrics.advance_width,
+      advance,
       xmin: metrics.xmin as f32,
       ymin: metrics.ymin as f32,
       width: metrics.width as f32,
       height: metrics.height as f32,
+      is_color: false,
     };
     self.glyph_cache.insert(key, glyph);
     self.stats.glyphs_rasterized += 1;
@@ -887,21 +1421,55 @@ impl Renderer {
     let px = FontStore::quantize_px(px);
     let color = color.with_alpha(color.a * alpha);
     let overdraw = weight.overdraw();
-    let mut pen_x = x + extra_offset;
-    let start_x = pen_x;
     let font = self.active_font.clone();
+    let start_x = x + extra_offset;
+    if FontStore::needs_shaping(text) {
+      let (glyphs, width) = fonts.shape_line(font.as_deref(), text, px);
+      if !glyphs.is_empty() {
+        for g in glyphs {
+          let Some(glyph) = self.ensure_glyph_index(gl, fonts, g.font_id, g.glyph_id, px) else {
+            continue;
+          };
+          if let Some(region) = glyph.region {
+            let gx = start_x + g.x + glyph.xmin;
+            let gy = baseline + g.y - glyph.ymin - glyph.height;
+            let rect = Rect::new(gx, gy, glyph.width, glyph.height);
+            let tint = if glyph.is_color {
+              Color::WHITE.with_alpha(color.a)
+            } else {
+              color
+            };
+            self.textured_rect(rect, region, tint, 0.0);
+            if overdraw > 0.0 && !glyph.is_color {
+              let rect2 = Rect::new(gx + overdraw, gy, glyph.width, glyph.height);
+              self.textured_rect(rect2, region, tint.with_alpha(tint.a * 0.85), 0.0);
+            }
+          }
+        }
+        return width;
+      }
+    }
+    let mut pen_x = start_x;
     for ch in text.chars() {
-      let Some(glyph) = self.ensure_glyph(gl, fonts, font.as_deref(), ch, px) else {
+      let Some((font_id, glyph_id)) = fonts.glyph_for_char(font.as_deref(), ch) else {
+        break;
+      };
+      let Some(glyph) = self.ensure_glyph_index(gl, fonts, font_id, glyph_id, px) else {
         break;
       };
       if let Some(region) = glyph.region {
         let gx = pen_x + glyph.xmin;
         let gy = baseline - glyph.ymin - glyph.height;
         let rect = Rect::new(gx, gy, glyph.width, glyph.height);
-        self.textured_rect(rect, region, color, 0.0);
-        if overdraw > 0.0 {
+        let tint = if glyph.is_color {
+          Color::WHITE.with_alpha(color.a)
+        } else {
+          color
+        };
+        self.textured_rect(rect, region, tint, 0.0);
+        if overdraw > 0.0 && !glyph.is_color {
           let rect2 = Rect::new(gx + overdraw, gy, glyph.width, glyph.height);
-          self.textured_rect(rect2, region, color.with_alpha(color.a * 0.85), 0.0);
+          self.textured_rect(rect2, region, tint.with_alpha(tint.a * 0.85), 0.0);
         }
       }
       pen_x += glyph.advance;
@@ -1014,7 +1582,25 @@ impl Renderer {
         if style.shadow {
           self.drop_shadow(rect, radius, theme.shadow, alpha);
         }
-        if let Some((start, end, vertical)) = style.gradient {
+        if style.backdrop_blur > 0.0 {
+          self.backdrop_blur(
+            gl,
+            rect,
+            radius,
+            style.backdrop_blur * s,
+            alpha,
+            style.background.or(Some(theme.surface.with_alpha(0.5))),
+          );
+          if style.border_width > 0.0 {
+            self.rounded_rect(
+              rect,
+              Color::TRANSPARENT,
+              radius,
+              style.border_width * s,
+              style.border_color.unwrap_or(theme.border).fade(alpha),
+            );
+          }
+        } else if let Some((start, end, vertical)) = style.gradient {
           self.gradient_rect(rect, start.fade(alpha), end.fade(alpha), radius, vertical);
           if style.border_width > 0.0 {
             self.rounded_rect(
@@ -1059,7 +1645,23 @@ impl Renderer {
         if style.shadow {
           self.drop_shadow(rect, radius, theme.shadow, alpha);
         }
-        if let Some((start, end, vertical)) = style.gradient {
+        if style.backdrop_blur > 0.0 {
+          self.backdrop_blur(
+            gl,
+            rect,
+            radius,
+            style.backdrop_blur * s,
+            alpha,
+            style.background.or(Some(theme.surface.with_alpha(0.5))),
+          );
+          self.rounded_rect(
+            rect,
+            Color::TRANSPARENT,
+            radius,
+            style.border_width.max(1.0) * s,
+            style.border_color.unwrap_or(theme.border).fade(alpha),
+          );
+        } else if let Some((start, end, vertical)) = style.gradient {
           self.gradient_rect(rect, start.fade(alpha), end.fade(alpha), radius, vertical);
           self.rounded_rect(
             rect,
@@ -1092,7 +1694,25 @@ impl Renderer {
         }
       }
       WidgetKind::Scroll { .. } => {
-        if let Some((start, end, vertical)) = style.gradient {
+        if style.backdrop_blur > 0.0 {
+          self.backdrop_blur(
+            gl,
+            rect,
+            radius,
+            style.backdrop_blur * s,
+            alpha,
+            style.background.or(Some(theme.surface.with_alpha(0.5))),
+          );
+          if style.border_width > 0.0 {
+            self.rounded_rect(
+              rect,
+              Color::TRANSPARENT,
+              radius,
+              style.border_width * s,
+              style.border_color.unwrap_or(theme.border).fade(alpha),
+            );
+          }
+        } else if let Some((start, end, vertical)) = style.gradient {
           self.gradient_rect(rect, start.fade(alpha), end.fade(alpha), radius, vertical);
         } else if let Some(bg) = style.background {
           self.rounded_rect(
@@ -1826,6 +2446,386 @@ impl Renderer {
           );
         }
       }
+      WidgetKind::Table {
+        columns,
+        rows,
+        selected,
+        ..
+      } => {
+        if style.shadow {
+          self.drop_shadow(rect, radius, theme.shadow, alpha);
+        }
+        self.paint_surface(gl, rect, style, radius, alpha, theme);
+        self.push_clip(gl, rect);
+        let inner_x = rect.x + pad_left;
+        let inner_w = (rect.width - style.padding.horizontal() * s).max(0.0);
+        let header_y = rect.y + pad_top;
+        let header = Rect::new(inner_x, header_y, inner_w, TABLE_HEADER_H * s);
+        self.rounded_rect(
+          header,
+          theme.surface_alt.fade(alpha),
+          (style.radius * s).min(6.0 * s),
+          0.0,
+          Color::TRANSPARENT,
+        );
+        let px = FontStore::quantize_px(13.0 * s);
+        let (ascent, line_h) = fonts.line_metrics(self.active_font.as_deref(), px);
+        let header_baseline = header.y + (header.height - line_h) * 0.5 + ascent;
+        for (i, col_rect) in node.layout.item_rects.iter().enumerate() {
+          let col_x = rect.x + col_rect.x * s;
+          let cell_w = col_rect.width * s;
+          let title = columns.get(i).map(|c| c.title.as_str()).unwrap_or("");
+          if col_x > rect.right() {
+            continue;
+          }
+          self.push_clip(
+            gl,
+            Rect::new(col_x, header.y, cell_w.max(1.0), header.height),
+          );
+          self.draw_text(
+            gl,
+            fonts,
+            title,
+            col_x + 8.0 * s,
+            header_baseline,
+            px,
+            theme.text_muted,
+            FontWeight::Semibold,
+            alpha,
+            0.0,
+          );
+          self.pop_clip(gl);
+        }
+        let selected_row = state
+          .map(|st| st.index)
+          .filter(|idx| *idx < rows.len())
+          .or_else(|| selected.filter(|idx| *idx < rows.len()));
+        let row_px = FontStore::quantize_px(14.0 * s);
+        let (row_ascent, row_line_h) = fonts.line_metrics(self.active_font.as_deref(), row_px);
+        for (row_idx, row) in rows.iter().enumerate() {
+          let y = header_y + TABLE_HEADER_H * s + row_idx as f32 * TABLE_ROW_H * s;
+          if y > rect.bottom() {
+            break;
+          }
+          let row_rect = Rect::new(inner_x, y, inner_w, TABLE_ROW_H * s);
+          if selected_row == Some(row_idx) {
+            self.rounded_rect(
+              row_rect,
+              theme.accent.with_alpha(0.25 * alpha),
+              4.0 * s,
+              0.0,
+              Color::TRANSPARENT,
+            );
+          } else if row_idx % 2 == 1 {
+            self.rounded_rect(
+              row_rect,
+              theme.surface_hover.with_alpha(0.35 * alpha),
+              0.0,
+              0.0,
+              Color::TRANSPARENT,
+            );
+          }
+          let baseline = y + (TABLE_ROW_H * s - row_line_h) * 0.5 + row_ascent;
+          for (i, col_rect) in node.layout.item_rects.iter().enumerate() {
+            let Some(cell) = row.get(i) else {
+              continue;
+            };
+            let col_x = rect.x + col_rect.x * s;
+            let cell_w = col_rect.width * s;
+            self.push_clip(gl, Rect::new(col_x, y, cell_w.max(1.0), TABLE_ROW_H * s));
+            self.draw_text(
+              gl,
+              fonts,
+              cell,
+              col_x + 8.0 * s,
+              baseline,
+              row_px,
+              theme.text,
+              FontWeight::Regular,
+              alpha,
+              0.0,
+            );
+            self.pop_clip(gl);
+          }
+          let line = Rect::new(inner_x, y + row_rect.height - 1.0, inner_w, 1.0);
+          self.rounded_rect(
+            line,
+            theme.border.fade(alpha * 0.6),
+            0.0,
+            0.0,
+            Color::TRANSPARENT,
+          );
+        }
+        self.pop_clip(gl);
+      }
+      WidgetKind::TreeView {
+        nodes, selected, ..
+      } => {
+        self.paint_surface(gl, rect, style, radius, alpha, theme);
+        self.push_clip(gl, rect);
+        let open_paths = state.map(|st| st.open_paths.as_slice()).unwrap_or(&[]);
+        let mut rows = Vec::new();
+        flatten_tree(nodes, open_paths, "", 0, &mut rows);
+        let px = FontStore::quantize_px(14.0 * s);
+        let (ascent, line_h) = fonts.line_metrics(self.active_font.as_deref(), px);
+        let pointer = ui.pointer.map(|(p, q)| (p * s, q * s));
+        for (i, row) in rows.iter().enumerate() {
+          let y = rect.y + pad_top + i as f32 * TREE_ROW_H * s;
+          if y > rect.bottom() {
+            break;
+          }
+          let row_rect = Rect::new(
+            rect.x + style.padding.left * s,
+            y,
+            (rect.width - style.padding.horizontal() * s).max(0.0),
+            TREE_ROW_H * s,
+          );
+          let is_selected = selected.as_deref() == Some(row.id.as_str());
+          let is_hovered = pointer.is_some_and(|(hx, hy)| row_rect.contains(hx, hy));
+          if is_selected {
+            self.rounded_rect(
+              row_rect,
+              theme.accent.with_alpha(0.28 * alpha),
+              5.0 * s,
+              0.0,
+              Color::TRANSPARENT,
+            );
+          } else if is_hovered {
+            self.rounded_rect(
+              row_rect,
+              theme.surface_hover.fade(alpha),
+              5.0 * s,
+              0.0,
+              Color::TRANSPARENT,
+            );
+          }
+          let indent = row.depth as f32 * 16.0 * s;
+          let arrow_x = row_rect.x + 6.0 * s + indent;
+          if row.has_children {
+            let icon = if row.expanded {
+              Icon::ChevronDown
+            } else {
+              Icon::ChevronRight
+            };
+            if let Some(region) = self.ensure_icon(gl, icon) {
+              let size = 12.0 * s;
+              self.textured_rect(
+                Rect::new(arrow_x, y + (TREE_ROW_H * s - size) * 0.5, size, size),
+                region,
+                theme.text_muted.fade(alpha),
+                0.0,
+              );
+            }
+          }
+          let baseline = y + (TREE_ROW_H * s - line_h) * 0.5 + ascent;
+          self.draw_text(
+            gl,
+            fonts,
+            &row.label,
+            arrow_x + 18.0 * s,
+            baseline,
+            px,
+            if is_selected { theme.text } else { theme.text },
+            if is_selected {
+              FontWeight::Semibold
+            } else {
+              FontWeight::Regular
+            },
+            alpha,
+            0.0,
+          );
+        }
+        self.pop_clip(gl);
+      }
+      WidgetKind::VirtualList {
+        count,
+        item_height,
+        label,
+        ..
+      } => {
+        self.paint_surface(gl, rect, style, radius, alpha, theme);
+        let scroll = state.map(|st| st.scroll).unwrap_or(0.0);
+        let content_h = (*count as f32 * *item_height).max(0.0);
+        let inner = Rect::new(
+          rect.x + pad_left,
+          rect.y + pad_top,
+          (rect.width - pad_left - style.padding.right * s).max(0.0),
+          (rect.height - pad_top - style.padding.bottom * s).max(0.0),
+        );
+        self.push_clip(gl, inner);
+        let item_h = *item_height * s;
+        let first = ((scroll * s) / item_h.max(1.0)).floor().max(0.0) as usize;
+        let offset = first as f32 * item_h - scroll * s;
+        let px = FontStore::quantize_px(14.0 * s);
+        let (ascent, line_h) = fonts.line_metrics(self.active_font.as_deref(), px);
+        let pointer = ui.pointer.map(|(p, q)| (p * s, q * s));
+        let selected_idx = state.map(|st| st.index);
+        let rows_visible = (inner.height / item_h.max(1.0)).ceil() as usize + 1;
+        for slot in 0..rows_visible {
+          let index = first + slot;
+          if index >= *count {
+            break;
+          }
+          let y = inner.y + offset + slot as f32 * item_h;
+          if y > inner.bottom() {
+            break;
+          }
+          let row_rect = Rect::new(inner.x, y, inner.width, item_h);
+          let hovered = pointer.is_some_and(|(hx, hy)| row_rect.contains(hx, hy))
+            && ui.hovered == Some(node.id);
+          if selected_idx == Some(index) {
+            self.rounded_rect(
+              row_rect,
+              theme.accent.with_alpha(0.28 * alpha),
+              4.0 * s,
+              0.0,
+              Color::TRANSPARENT,
+            );
+          } else if hovered {
+            self.rounded_rect(
+              row_rect,
+              theme.surface_hover.fade(alpha),
+              4.0 * s,
+              0.0,
+              Color::TRANSPARENT,
+            );
+          }
+          let text = (label)(index);
+          let baseline = y + (item_h - line_h) * 0.5 + ascent;
+          self.draw_text(
+            gl,
+            fonts,
+            &text,
+            inner.x + 8.0 * s,
+            baseline,
+            px,
+            theme.text,
+            FontWeight::Regular,
+            alpha,
+            0.0,
+          );
+        }
+        self.pop_clip(gl);
+        // Scrollbar thumb.
+        if content_h > rect.height / s + 0.5 {
+          let track_top = rect.y + 4.0 * s;
+          let track_h = (rect.height - 8.0 * s).max(1.0);
+          let thumb_h = (track_h * ((rect.height / s) / content_h)).clamp(24.0 * s, track_h);
+          let max_scroll = (content_h - rect.height / s).max(0.0);
+          let frac = if max_scroll > 0.0 {
+            (scroll / max_scroll).clamp(0.0, 1.0)
+          } else {
+            0.0
+          };
+          let thumb_top = track_top + (track_h - thumb_h) * frac;
+          let thumb_x = rect.right() - 9.0 * s;
+          let color = if hover > 0.1 {
+            theme.scrollbar_hover
+          } else {
+            theme.scrollbar
+          };
+          self.rounded_rect(
+            Rect::new(thumb_x, thumb_top, 5.0 * s, thumb_h),
+            color.fade(alpha),
+            3.0 * s,
+            0.0,
+            Color::TRANSPARENT,
+          );
+        }
+      }
+      WidgetKind::MenuBar { menus } => {
+        self.paint_surface(gl, rect, style, radius, alpha, theme);
+        let px = FontStore::quantize_px(15.0 * s);
+        let (ascent, line_h) = fonts.line_metrics(self.active_font.as_deref(), px);
+        let pointer = ui.pointer.map(|(p, q)| (p * s, q * s));
+        for (i, menu) in menus.iter().enumerate() {
+          let Some(local) = node.layout.item_rects.get(i) else {
+            continue;
+          };
+          let item = Rect::new(
+            rect.x + local.x * s,
+            rect.y + local.y * s,
+            local.width * s,
+            MENUBAR_H * s,
+          );
+          let active = ui.menu_bar_active == Some((node.id, i));
+          let hovered = pointer.is_some_and(|(hx, hy)| item.contains(hx, hy));
+          if active || hovered {
+            self.rounded_rect(
+              item,
+              if active {
+                theme.accent.with_alpha(0.22 * alpha)
+              } else {
+                theme.surface_hover.fade(alpha)
+              },
+              5.0 * s,
+              0.0,
+              Color::TRANSPARENT,
+            );
+          }
+          let baseline = item.y + (item.height - line_h) * 0.5 + ascent;
+          self.draw_text(
+            gl,
+            fonts,
+            &menu.title,
+            item.x + 11.0 * s,
+            baseline,
+            px,
+            theme.text,
+            FontWeight::Regular,
+            alpha,
+            0.0,
+          );
+        }
+      }
+      WidgetKind::RichText { .. } => {
+        let (ascent, line_h) = fonts.line_metrics(
+          self.active_font.as_deref(),
+          FontStore::quantize_px(15.0 * s),
+        );
+        let text_x = rect.x + pad_left;
+        let text_y = rect.y + pad_top;
+        for (line_idx, line) in node.layout.styled_lines.iter().enumerate() {
+          let baseline = text_y + line_idx as f32 * line_h + ascent;
+          if baseline - line_h > rect.bottom() {
+            break;
+          }
+          let mut pen_x = text_x;
+          for span in line {
+            let font = span.font.clone();
+            self.active_font = font.clone().or_else(|| node.font.clone());
+            let px = FontStore::quantize_px(15.0 * s);
+            let w = self.draw_text(
+              gl,
+              fonts,
+              &span.text,
+              pen_x,
+              baseline,
+              px,
+              span.color.unwrap_or(theme.text),
+              span.weight,
+              alpha,
+              0.0,
+            );
+            pen_x += w;
+          }
+          self.active_font = node.font.clone();
+        }
+      }
+      WidgetKind::Custom { paint } => {
+        self.paint_surface(gl, rect, style, radius, alpha, theme);
+        self.stats.custom_widgets += 1;
+        let mut painter = Painter {
+          renderer: self,
+          gl,
+          fonts,
+          theme,
+          rect,
+          scale: s,
+          alpha,
+        };
+        paint(&mut painter);
+      }
     }
   }
 
@@ -2257,6 +3257,63 @@ impl Renderer {
     region
   }
 
+  fn draw_toasts(&mut self, gl: &glow::Context, ui: &Ui, fonts: &mut FontStore) {
+    if ui.toasts.is_empty() {
+      return;
+    }
+    let theme = &ui.theme;
+    let s = self.scale;
+    let now = self.now;
+    for toast in &ui.toasts {
+      let Some(shown) = toast.shown_at else {
+        continue;
+      };
+      if toast.rect.is_empty() {
+        continue;
+      }
+      let elapsed = now.saturating_duration_since(shown).as_secs_f32() * 1000.0;
+      let total = toast.duration_ms as f32;
+      if elapsed >= total {
+        continue;
+      }
+      let fade_in = (elapsed / 160.0).clamp(0.0, 1.0);
+      let fade_out = ((total - elapsed) / 220.0).clamp(0.0, 1.0);
+      let alpha = fade_in.min(fade_out);
+      let rect = self.rect_phys(toast.rect, &Visual::default());
+      self.drop_shadow(rect, 8.0 * s, theme.shadow, alpha);
+      self.rounded_rect(
+        rect,
+        theme.surface.fade(alpha),
+        8.0 * s,
+        1.0 * s,
+        theme.border.fade(alpha),
+      );
+      let bar = Rect::new(rect.x, rect.y, 4.0 * s, rect.height);
+      self.rounded_rect(
+        bar,
+        theme.accent.fade(alpha),
+        2.0 * s,
+        0.0,
+        Color::TRANSPARENT,
+      );
+      let px = FontStore::quantize_px(14.0 * s);
+      let (ascent, line_h) = fonts.line_metrics(self.active_font.as_deref(), px);
+      let baseline = rect.y + (rect.height - line_h) * 0.5 + ascent;
+      self.draw_text(
+        gl,
+        fonts,
+        &toast.text,
+        rect.x + 14.0 * s,
+        baseline,
+        px,
+        theme.text,
+        FontWeight::Regular,
+        alpha,
+        0.0,
+      );
+    }
+  }
+
   // -------------------------------------------------------------------
   // Overlays
   // -------------------------------------------------------------------
@@ -2331,6 +3388,7 @@ impl Renderer {
         );
       }
       let _ = overlay.node_id;
+      self.draw_toasts(gl, ui, fonts);
       return;
     }
 
@@ -2361,7 +3419,10 @@ impl Renderer {
           self.rounded_rect(line, theme.border, 0.0, 0.0, Color::TRANSPARENT);
           continue;
         }
-        let hovered = menu.hovered == Some(i) && item.enabled;
+        let hovered = (menu.hovered == Some(i) || menu.submenu_open == Some(i))
+          && item.enabled
+          && !item.submenu.is_empty()
+          || menu.hovered == Some(i) && item.enabled;
         if hovered {
           self.rounded_rect(
             item_phys,
@@ -2405,10 +3466,93 @@ impl Renderer {
           1.0,
           0.0,
         );
+        if !item.submenu.is_empty() {
+          if let Some(region) = self.ensure_icon(gl, Icon::ChevronRight) {
+            let icon_size = 12.0 * s;
+            let arrow = Rect::new(
+              item_phys.right() - 18.0 * s,
+              item_phys.y + (item_phys.height - icon_size) * 0.5,
+              icon_size,
+              icon_size,
+            );
+            self.textured_rect(arrow, region, theme.text_muted, 0.0);
+          }
+        }
       }
+      if let Some(sub_rect) = menu.submenu_rect {
+        let sr = self.rect_phys(sub_rect, &Visual::default());
+        self.drop_shadow(sr, 8.0 * s, theme.shadow, 1.0);
+        self.rounded_rect(sr, theme.surface.fade(1.0), 8.0 * s, 1.0 * s, theme.border);
+        for (i, item) in menu.submenu_items.iter().enumerate() {
+          let Some(item_rect) = menu.submenu_item_rects.get(i) else {
+            continue;
+          };
+          let item_phys = self.rect_phys(*item_rect, &Visual::default());
+          if item.separator {
+            let line = Rect::new(
+              item_phys.x + 4.0 * s,
+              item_phys.y + item_phys.height * 0.5,
+              (item_phys.width - 8.0 * s).max(0.0),
+              1.0 * s,
+            );
+            self.rounded_rect(line, theme.border, 0.0, 0.0, Color::TRANSPARENT);
+            continue;
+          }
+          let hovered = menu.submenu_hovered == Some(i) && item.enabled;
+          if hovered {
+            self.rounded_rect(
+              item_phys,
+              theme.surface_hover,
+              5.0 * s,
+              0.0,
+              Color::TRANSPARENT,
+            );
+          }
+          let color = if item.enabled {
+            theme.text
+          } else {
+            theme.text_disabled
+          };
+          let baseline = item_phys.y + (item_phys.height - line_h) * 0.5 + ascent;
+          let mut label_x = item_phys.x + 10.0 * s;
+          if let Some(checked) = item.checked {
+            if checked {
+              if let Some(region) = self.ensure_icon(gl, Icon::Check) {
+                let icon_size = 14.0 * s;
+                self.textured_rect(
+                  Rect::new(
+                    item_phys.x + 8.0 * s,
+                    item_phys.y + (item_phys.height - icon_size) * 0.5,
+                    icon_size,
+                    icon_size,
+                  ),
+                  region,
+                  theme.accent,
+                  0.0,
+                );
+              }
+            }
+            label_x += 22.0 * s;
+          }
+          self.draw_text(
+            gl,
+            fonts,
+            &item.label,
+            label_x,
+            baseline,
+            px,
+            color,
+            FontWeight::Regular,
+            1.0,
+            0.0,
+          );
+        }
+      }
+      self.draw_toasts(gl, ui, fonts);
       return;
     }
 
+    self.draw_toasts(gl, ui, fonts);
     if let Some(tip) = &ui.tooltip_overlay {
       let rect = self.rect_phys(tip.rect, &Visual::default());
       self.drop_shadow(rect, 6.0 * s, theme.shadow, 1.0);

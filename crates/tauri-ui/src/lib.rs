@@ -8,6 +8,7 @@
 //! with this fork describe their interface with Rust widgets ([`Ui`]) which are
 //! laid out with a flexbox-like engine and rendered directly through OpenGL.
 
+mod a11y;
 mod color;
 mod font;
 mod geometry;
@@ -17,6 +18,7 @@ mod theme;
 mod ui;
 mod widget;
 
+pub use a11y::{AccessibilityNode, AccessibilityRole};
 pub use color::{Color, Easing};
 pub use font::FontStore;
 pub use geometry::{
@@ -26,6 +28,7 @@ pub use render::{Framebuffer, Renderer, RendererOptions, RendererStats};
 pub use theme::Theme;
 pub use ui::{Key, Modifiers, PointerButton, PrepareResult, Response, Ui, UiInput};
 pub use widget::{
-  AnimationKind, AnimationSpec, ButtonKind, ContainerStyle, ContextMenuItem, Icon, ImageFit,
-  ImageSource, WidgetId,
+  AnimationKind, AnimationSpec, ButtonKind, ContainerStyle, ContextMenuItem, CustomPaint, Icon,
+  ImageFit, ImageSource, MenuBarMenu, TableColumn, TextSpan, TrackSize, TreeNode, VirtualLabel,
+  WidgetId, fr, percent, px,
 };

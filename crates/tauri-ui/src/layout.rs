@@ -11,7 +11,10 @@ use crate::{
   font::FontStore,
   geometry::{AlignItems, FlexDirection, JustifyContent, Rect},
   ui::{NodeState, Ui},
-  widget::{Node, WidgetId, WidgetKind},
+  widget::{
+    MENUBAR_H, Node, TABLE_HEADER_H, TABLE_ROW_H, TREE_ROW_H, TextSpan, TrackSize, WidgetId,
+    WidgetKind, flatten_tree,
+  },
 };
 
 pub(crate) struct LayoutCtx<'a> {
@@ -170,6 +173,53 @@ fn natural_width(node: &Node, ctx: &mut LayoutCtx) -> f32 {
         .fold(0.0f32, f32::max);
       max_child * cols as f32 + node.style.gap * (cols - 1) as f32 + pad.horizontal()
     }
+    WidgetKind::Table { columns, .. } => {
+      let cols_w: f32 = columns
+        .iter()
+        .map(|col| col.width.unwrap_or(110.0 * col.weight.max(0.01)))
+        .sum();
+      cols_w.max(120.0) + pad.horizontal()
+    }
+    WidgetKind::TreeView { nodes, .. } => {
+      let mut rows = Vec::new();
+      flatten_tree(nodes, &[], "", 0, &mut rows);
+      let px = text_px(15.0, ctx);
+      let max_w = rows
+        .iter()
+        .map(|r| {
+          ctx.fonts.line_width(node.font.as_deref(), &r.label, px) / ctx.scale
+            + r.depth as f32 * 18.0
+            + 28.0
+        })
+        .fold(0.0f32, f32::max);
+      max_w.max(160.0) + pad.horizontal()
+    }
+    WidgetKind::VirtualList { .. } => 240.0 + pad.horizontal(),
+    WidgetKind::MenuBar { menus } => {
+      let px = text_px(15.0, ctx);
+      let widths: f32 = menus
+        .iter()
+        .map(|m| ctx.fonts.line_width(node.font.as_deref(), &m.title, px) / ctx.scale + 22.0)
+        .sum();
+      widths + pad.horizontal()
+    }
+    WidgetKind::RichText { spans, .. } => {
+      let px = text_px(15.0, ctx);
+      let mut width = 0.0f32;
+      let mut line = 0.0f32;
+      for span in spans {
+        let font = span.font.as_deref().or(node.font.as_deref());
+        for (idx, part) in span.text.split('\n').enumerate() {
+          if idx > 0 {
+            width = width.max(line);
+            line = 0.0;
+          }
+          line += ctx.fonts.line_width(font, part, px) / ctx.scale;
+        }
+      }
+      width.max(line) + pad.horizontal()
+    }
+    WidgetKind::Custom { .. } => 120.0 + pad.horizontal(),
   }
 }
 
@@ -316,6 +366,89 @@ pub(crate) fn layout_node(
       let h = style.height.or(assigned_h).unwrap_or(1.0);
       (h, Vec::new())
     }
+    WidgetKind::Table { columns, rows, .. } => {
+      let col_rects = compute_table_columns(columns, inner_w, pad.left);
+      let col_count = columns.len().max(1);
+      let _ = col_count;
+      let data_rows = rows.len();
+      let natural_h = TABLE_HEADER_H
+        + if rows.is_empty() {
+          0.0
+        } else {
+          data_rows as f32 * TABLE_ROW_H
+        }
+        + pad.vertical();
+      let h = style.height.or(assigned_h).unwrap_or(natural_h);
+      node.layout.text_width = inner_w;
+      node.layout.item_rects = col_rects;
+      (h, Vec::new())
+    }
+    WidgetKind::TreeView { nodes, .. } => {
+      let open_paths = states
+        .get(&node.id)
+        .map(|s| s.open_paths.as_slice())
+        .unwrap_or(&[]);
+      let mut rows = Vec::new();
+      flatten_tree(nodes, open_paths, "", 0, &mut rows);
+      let natural_h = (rows.len().max(1) as f32 * TREE_ROW_H).max(TREE_ROW_H) + pad.vertical();
+      let h = style.height.or(assigned_h).unwrap_or(natural_h);
+      node.layout.text_width = inner_w;
+      (h, Vec::new())
+    }
+    WidgetKind::VirtualList {
+      count, item_height, ..
+    } => {
+      let natural_h = (*count as f32 * *item_height).clamp(40.0, 260.0) + pad.vertical();
+      let h = style.height.or(assigned_h).unwrap_or(natural_h);
+      node.layout.text_width = inner_w;
+      node.layout.content_height = *count as f32 * *item_height;
+      (h, Vec::new())
+    }
+    WidgetKind::MenuBar { menus } => {
+      let px = text_px(15.0, ctx);
+      let mut x = pad.left;
+      let mut rects = Vec::with_capacity(menus.len());
+      for menu in menus {
+        let w = ctx.fonts.line_width(node.font.as_deref(), &menu.title, px) / ctx.scale + 22.0;
+        rects.push(Rect::new(x, pad.top, w, MENUBAR_H));
+        x += w;
+      }
+      node.layout.item_rects = rects;
+      let h = style
+        .height
+        .or(assigned_h)
+        .unwrap_or(MENUBAR_H + pad.vertical());
+      node.layout.text_width = inner_w;
+      (h, Vec::new())
+    }
+    WidgetKind::RichText { spans, wrap } => {
+      let px = text_px(15.0, ctx);
+      let (_, line_h) = ctx.fonts.line_metrics(node.font.as_deref(), px);
+      let line_h = line_h / ctx.scale;
+      let styled = wrap_styled_lines(
+        ctx,
+        node.font.as_deref(),
+        spans,
+        px,
+        inner_w,
+        *wrap && inner_w > 0.5,
+      );
+      let line_count = styled.len().max(1);
+      let natural_h = line_count as f32 * line_h + pad.vertical();
+      let h = style.height.or(assigned_h).unwrap_or(natural_h);
+      node.layout.text_width = inner_w;
+      let plain: Vec<String> = styled
+        .iter()
+        .map(|line| line.iter().map(|s| s.text.as_str()).collect::<String>())
+        .collect();
+      node.layout.styled_lines = styled;
+      (h, plain)
+    }
+    WidgetKind::Custom { .. } => {
+      let h = style.height.or(assigned_h).unwrap_or(40.0);
+      node.layout.text_width = inner_w;
+      (h, Vec::new())
+    }
   };
 
   let mut h = h;
@@ -364,8 +497,8 @@ fn layout_container(
     FlexDirection::Row => layout_row(node, &style, avail_w, assigned_h, gap, ctx, states),
     FlexDirection::Column => {
       if is_grid {
-        let (columns, weights) = match &node.kind {
-          WidgetKind::Grid { columns, weights } => ((*columns).max(1), weights.clone()),
+        let (columns, tracks) = match &node.kind {
+          WidgetKind::Grid { columns, tracks } => ((*columns).max(1), tracks.clone()),
           _ => (1, None),
         };
         layout_grid(
@@ -373,7 +506,7 @@ fn layout_container(
           &style,
           avail_w,
           columns,
-          weights.as_deref(),
+          tracks.as_deref(),
           gap,
           assigned_h,
           ctx,
@@ -447,6 +580,9 @@ fn layout_column(
     .height
     .or(assigned_h)
     .map(|h| (h - pad.vertical()).max(0.0));
+  let has_percent = flow
+    .iter()
+    .any(|&i| node.children[i].style.height_percent.is_some());
 
   // First pass: natural sizes of in-flow children.
   let mut heights = Vec::with_capacity(n);
@@ -473,7 +609,31 @@ fn layout_column(
   }
 
   let gaps = gap * (n.saturating_sub(1)) as f32;
-  let natural_content_h = heights.iter().sum::<f32>() + gaps;
+  let mut natural_content_h = heights.iter().sum::<f32>() + gaps;
+  // Percentage heights inside an auto-height parent resolve against the
+  // parent's natural content height.
+  if definite_inner_h.is_none() && has_percent {
+    let basis = natural_content_h;
+    for (pos, &i) in flow.iter().enumerate() {
+      if node.children[i].style.height_percent.is_some() {
+        let align = node.children[i]
+          .style
+          .align_self
+          .unwrap_or(style.align_items);
+        let cw = if node.children[i].style.width_percent.is_some() {
+          Some(avail_w)
+        } else {
+          match align {
+            AlignItems::Stretch => Some(avail_w),
+            _ => None,
+          }
+        };
+        let (_, h) = layout_node(&mut node.children[i], cw, Some(basis), ctx, states);
+        heights[pos] = h;
+      }
+    }
+    natural_content_h = heights.iter().sum::<f32>() + gaps;
+  }
   let natural_h = natural_content_h + pad.vertical();
 
   let explicit_total = style.height.or(assigned_h);
@@ -595,6 +755,9 @@ fn layout_row(
     .or(assigned_h)
     .map(|h| (h - pad.vertical()).max(0.0));
 
+  let has_percent = flow
+    .iter()
+    .any(|&i| node.children[i].style.height_percent.is_some());
   // Natural widths and heights of in-flow children.
   let mut nat_w = Vec::with_capacity(n);
   let mut nat_h = Vec::with_capacity(n);
@@ -612,6 +775,21 @@ fn layout_row(
     let (w, h) = layout_node(&mut node.children[i], cw, ch_basis, ctx, states);
     nat_w.push(w);
     nat_h.push(h);
+  }
+  if definite_inner_h.is_none() && has_percent {
+    let basis = nat_h.iter().copied().fold(0.0f32, f32::max);
+    for (pos, &i) in flow.iter().enumerate() {
+      if node.children[i].style.height_percent.is_some() {
+        let cw = if node.children[i].style.width_percent.is_some() {
+          Some(avail_w)
+        } else {
+          None
+        };
+        let (w, h) = layout_node(&mut node.children[i], cw, Some(basis), ctx, states);
+        nat_w[pos] = w;
+        nat_h[pos] = h;
+      }
+    }
   }
 
   let layout_absolute =
@@ -829,7 +1007,7 @@ fn layout_grid(
   style: &crate::widget::NodeStyle,
   avail_w: f32,
   columns: usize,
-  weights: Option<&[f32]>,
+  tracks: Option<&[TrackSize]>,
   gap: f32,
   assigned_h: Option<f32>,
   ctx: &mut LayoutCtx,
@@ -844,11 +1022,32 @@ fn layout_grid(
   let cols = columns.max(1);
   let rows = n.div_ceil(cols);
   let usable = (avail_w - gap * (cols.saturating_sub(1)) as f32).max(0.0);
-  let col_widths: Vec<f32> = match weights {
-    Some(weights) if !weights.is_empty() => {
-      let total: f32 = weights.iter().map(|w| w.max(0.01)).sum();
+  let col_widths: Vec<f32> = match tracks {
+    Some(tracks) if !tracks.is_empty() => {
+      let track_at = |i: usize| tracks.get(i).copied().unwrap_or(TrackSize::Fr(1.0));
+      let mut fixed = 0.0f32;
+      let mut percent = 0.0f32;
+      let mut fr_total = 0.0f32;
+      for i in 0..cols {
+        match track_at(i) {
+          TrackSize::Px(v) => fixed += v.max(0.0),
+          TrackSize::Percent(p) => percent += (usable * p.clamp(0.0, 100.0) / 100.0).max(0.0),
+          TrackSize::Fr(w) => fr_total += w.max(0.01),
+        }
+      }
+      let remaining = (usable - fixed - percent).max(0.0);
       (0..cols)
-        .map(|i| usable * weights.get(i).copied().unwrap_or(1.0).max(0.01) / total)
+        .map(|i| match track_at(i) {
+          TrackSize::Px(v) => v.max(0.0),
+          TrackSize::Percent(p) => usable * p.clamp(0.0, 100.0) / 100.0,
+          TrackSize::Fr(w) => {
+            if fr_total > 0.0 {
+              remaining * w.max(0.01) / fr_total
+            } else {
+              0.0
+            }
+          }
+        })
         .collect()
     }
     _ => vec![usable / cols as f32; cols],
@@ -967,4 +1166,143 @@ fn layout_collapsible(
   node.layout.rect = Rect::new(0.0, 0.0, w, h);
   node.layout.content_height = natural_h;
   (w, h)
+}
+
+fn compute_table_columns(
+  columns: &[crate::widget::TableColumn],
+  inner_w: f32,
+  pad_left: f32,
+) -> Vec<Rect> {
+  if columns.is_empty() {
+    return Vec::new();
+  }
+  let mut fixed_total = 0.0f32;
+  let mut weight_total = 0.0f32;
+  for col in columns {
+    match col.width {
+      Some(w) => fixed_total += w.max(0.0),
+      None => weight_total += col.weight.max(0.01),
+    }
+  }
+  let remaining = (inner_w - fixed_total).max(0.0);
+  let mut x = 0.0f32;
+  let mut rects = Vec::with_capacity(columns.len());
+  for col in columns {
+    let w = match col.width {
+      Some(w) => w.max(0.0),
+      None => {
+        if weight_total > 0.0 {
+          remaining * col.weight.max(0.01) / weight_total
+        } else {
+          0.0
+        }
+      }
+    };
+    rects.push(Rect::new(x, 0.0, w, w));
+    x += w;
+  }
+  // Rebuild with relative x and requested padding; height is width placeholder
+  let mut rel_x = pad_left;
+  for (rect, col) in rects.iter_mut().zip(columns.iter()) {
+    let w = match col.width {
+      Some(w) => w.max(0.0),
+      None => {
+        if weight_total > 0.0 {
+          remaining * col.weight.max(0.01) / weight_total
+        } else {
+          0.0
+        }
+      }
+    };
+    rect.x = rel_x;
+    rect.y = 0.0;
+    rect.width = w;
+    rect.height = TABLE_HEADER_H;
+    rel_x += w;
+  }
+  rects
+}
+
+fn wrap_styled_lines(
+  ctx: &mut LayoutCtx,
+  base_font: Option<&str>,
+  spans: &[TextSpan],
+  px: f32,
+  max_width: f32,
+  wrap: bool,
+) -> Vec<Vec<TextSpan>> {
+  let mut lines: Vec<Vec<TextSpan>> = vec![Vec::new()];
+  let mut line_w = 0.0f32;
+  for span in spans {
+    let font = span.font.as_deref().or(base_font);
+    let paragraphs: Vec<&str> = span.text.split('\n').collect();
+    for (p_idx, paragraph) in paragraphs.iter().enumerate() {
+      if p_idx > 0 {
+        lines.push(Vec::new());
+        line_w = 0.0;
+      }
+      if paragraph.is_empty() {
+        continue;
+      }
+      let chunks: Vec<&str> = if wrap && max_width > 0.5 {
+        paragraph.split_inclusive(' ').collect()
+      } else {
+        vec![*paragraph]
+      };
+      for chunk in chunks {
+        let chunk_w = ctx.fonts.line_width(font, chunk, px) / ctx.scale;
+        if wrap
+          && max_width > 0.5
+          && !lines.last().map(|l| l.is_empty()).unwrap_or(true)
+          && line_w + chunk_w > max_width
+        {
+          lines.push(Vec::new());
+          line_w = 0.0;
+        }
+        if wrap && max_width > 0.5 && chunk_w > max_width && lines.last().is_some() {
+          // Break an overlong word character by character.
+          let mut piece = String::new();
+          for ch in chunk.chars() {
+            let ch_w = ctx.fonts.advance(font, ch, px) / ctx.scale;
+            if !piece.is_empty() && line_w + ch_w > max_width {
+              push_span(&mut lines, span, font, std::mem::take(&mut piece));
+              lines.push(Vec::new());
+              line_w = 0.0;
+            }
+            piece.push(ch);
+            line_w += ch_w;
+          }
+          if !piece.is_empty() {
+            push_span(&mut lines, span, font, piece);
+          }
+          continue;
+        }
+        push_span(&mut lines, span, font, (*chunk).to_string());
+        line_w += chunk_w;
+      }
+    }
+  }
+  if lines.is_empty() {
+    lines.push(Vec::new());
+  }
+  lines
+}
+
+fn push_span(lines: &mut Vec<Vec<TextSpan>>, span: &TextSpan, font: Option<&str>, text: String) {
+  if text.is_empty() {
+    return;
+  }
+  let line = lines.last_mut().expect("line");
+  if let Some(last) = line.last_mut() {
+    if last.color == span.color && last.weight == span.weight && last.font.as_deref() == font {
+      last.text.push_str(&text);
+      return;
+    }
+  }
+  line.push(TextSpan {
+    text,
+    color: span.color,
+    weight: span.weight,
+    font: font.map(str::to_string),
+  });
 }

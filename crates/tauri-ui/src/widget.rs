@@ -2,7 +2,55 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-License-Identifier: MIT
 
-//! Widget descriptions, styles and public configuration types.
+/// Flattened visible row of a tree view.
+#[derive(Clone, Debug)]
+pub(crate) struct TreeRow {
+  pub path: String,
+  pub id: String,
+  pub label: String,
+  pub depth: usize,
+  pub has_children: bool,
+  pub expanded: bool,
+}
+
+/// Flattens a tree according to the set of expanded paths.
+pub(crate) fn flatten_tree(
+  nodes: &[TreeNode],
+  open_paths: &[String],
+  prefix: &str,
+  depth: usize,
+  out: &mut Vec<TreeRow>,
+) {
+  for (index, node) in nodes.iter().enumerate() {
+    let path = if prefix.is_empty() {
+      format!("{index}")
+    } else {
+      format!("{prefix}/{index}")
+    };
+    let default_expanded = node.expanded;
+    let expanded = if open_paths.iter().any(|p| p == &path) {
+      true
+    } else if open_paths.iter().any(|p| p == &format!("!{path}")) {
+      false
+    } else {
+      default_expanded
+    };
+    let has_children = !node.children.is_empty();
+    out.push(TreeRow {
+      path: path.clone(),
+      id: node.id.clone(),
+      label: node.label.clone(),
+      depth,
+      has_children,
+      expanded,
+    });
+    if has_children && expanded {
+      flatten_tree(&node.children, open_paths, &path, depth + 1, out);
+    }
+  }
+}
+
+// Widget descriptions, styles and public configuration types.
 
 use std::{
   collections::hash_map::DefaultHasher,
@@ -18,6 +66,11 @@ use crate::{
 
 /// Unique identifier of a node in a [`Ui`](crate::Ui) tree.
 pub type WidgetId = u64;
+
+pub(crate) const MENUBAR_H: f32 = 30.0;
+pub(crate) const TABLE_HEADER_H: f32 = 32.0;
+pub(crate) const TABLE_ROW_H: f32 = 30.0;
+pub(crate) const TREE_ROW_H: f32 = 26.0;
 
 pub(crate) type Action = Arc<Mutex<Box<dyn FnMut() + Send + 'static>>>;
 pub(crate) type BoolAction = Arc<Mutex<Box<dyn FnMut(bool) + Send + 'static>>>;
@@ -238,6 +291,49 @@ impl AnimationSpec {
   }
 }
 
+/// A grid track size, loosely modelled after CSS grid track syntax.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TrackSize {
+  /// Fixed size in logical pixels (\`px(120.0)\`).
+  Px(f32),
+  /// Fraction of the remaining space (\`fr(1.0)\`).
+  Fr(f32),
+  /// Percentage of the available inner width (\`percent(50.0)\`).
+  Percent(f32),
+}
+
+impl TrackSize {
+  /// Fixed track in logical pixels.
+  pub fn px(value: f32) -> Self {
+    Self::Px(value.max(0.0))
+  }
+
+  /// Fractional track sharing the remaining space.
+  pub fn fr(value: f32) -> Self {
+    Self::Fr(value.max(0.01))
+  }
+
+  /// Percentage track of the available width.
+  pub fn percent(value: f32) -> Self {
+    Self::Percent(value.clamp(0.0, 100.0))
+  }
+}
+
+/// CSS-like shorthand for [\`TrackSize::Px\`].
+pub fn px(value: f32) -> TrackSize {
+  TrackSize::px(value)
+}
+
+/// CSS-like shorthand for [\`TrackSize::Fr\`].
+pub fn fr(value: f32) -> TrackSize {
+  TrackSize::fr(value)
+}
+
+/// CSS-like shorthand for [\`TrackSize::Percent\`].
+pub fn percent(value: f32) -> TrackSize {
+  TrackSize::percent(value)
+}
+
 /// An entry of a context menu attached to a widget.
 #[derive(Clone)]
 pub struct ContextMenuItem {
@@ -249,6 +345,8 @@ pub struct ContextMenuItem {
   pub checked: Option<bool>,
   /// Whether this entry is a horizontal separator instead of an item.
   pub separator: bool,
+  /// Nested submenu items shown to the right of this item when hovering it.
+  pub submenu: Vec<ContextMenuItem>,
   pub(crate) action: Action,
 }
 
@@ -260,6 +358,7 @@ impl ContextMenuItem {
       enabled: true,
       checked: None,
       separator: false,
+      submenu: Vec::new(),
       action: Arc::new(Mutex::new(Box::new(action))),
     }
   }
@@ -271,6 +370,7 @@ impl ContextMenuItem {
       enabled: false,
       checked: None,
       separator: true,
+      submenu: Vec::new(),
       action: Arc::new(Mutex::new(Box::new(|| {}))),
     }
   }
@@ -286,6 +386,24 @@ impl ContextMenuItem {
     self.checked = Some(checked);
     self
   }
+
+  /// Creates a submenu entry with nested items.
+  pub fn submenu(label: impl Into<String>, items: Vec<ContextMenuItem>) -> Self {
+    Self {
+      label: label.into(),
+      enabled: true,
+      checked: None,
+      separator: false,
+      submenu: items,
+      action: Arc::new(Mutex::new(Box::new(|| {}))),
+    }
+  }
+
+  /// Attaches nested submenu items to this entry.
+  pub fn with_submenu(mut self, items: Vec<ContextMenuItem>) -> Self {
+    self.submenu = items;
+    self
+  }
 }
 
 impl std::fmt::Debug for ContextMenuItem {
@@ -295,6 +413,7 @@ impl std::fmt::Debug for ContextMenuItem {
       .field("enabled", &self.enabled)
       .field("checked", &self.checked)
       .field("separator", &self.separator)
+      .field("submenu_len", &self.submenu.len())
       .finish()
   }
 }
@@ -349,6 +468,8 @@ pub struct ContainerStyle {
   pub grow: f32,
   /// Whether to draw a drop shadow (panels and dropdown popups).
   pub shadow: bool,
+  /// Backdrop blur radius in logical pixels (drawn behind the container).
+  pub backdrop_blur: f32,
   /// Whether the container clips its children (scroll containers always clip).
   pub clip: bool,
   /// Opacity multiplier.
@@ -381,6 +502,7 @@ impl Default for ContainerStyle {
       absolute: None,
       grow: 0.0,
       shadow: false,
+      backdrop_blur: 0.0,
       clip: false,
       opacity: 1.0,
     }
@@ -497,6 +619,18 @@ impl ContainerStyle {
     self
   }
 
+  /// CSS-like `fr` shorthand for [`ContainerStyle::grow`].
+  pub fn fr(mut self, factor: f32) -> Self {
+    self.grow = factor;
+    self
+  }
+
+  /// Enables a blurred backdrop behind the container (frosted glass effect).
+  pub fn backdrop_blur(mut self, radius: f32) -> Self {
+    self.backdrop_blur = radius.max(0.0);
+    self
+  }
+
   /// Sets the width as a percentage of the parent's inner width.
   pub fn width_percent(mut self, percent: f32) -> Self {
     self.width_percent = Some(percent.clamp(0.0, 100.0));
@@ -578,6 +712,7 @@ pub(crate) struct NodeStyle {
   pub absolute: Option<(f32, f32)>,
   pub grow: f32,
   pub shadow: bool,
+  pub backdrop_blur: f32,
   pub clip: bool,
   pub opacity: f32,
   /// Optional alignment override as a child of a flex container.
@@ -610,6 +745,7 @@ impl Default for NodeStyle {
       absolute: None,
       grow: 0.0,
       shadow: false,
+      backdrop_blur: 0.0,
       clip: false,
       opacity: 1.0,
       align_self: None,
@@ -643,6 +779,7 @@ impl NodeStyle {
       absolute: style.absolute,
       grow: style.grow,
       shadow: style.shadow,
+      backdrop_blur: style.backdrop_blur,
       clip: style.clip,
       opacity: style.opacity,
       align_self: None,
@@ -650,13 +787,188 @@ impl NodeStyle {
   }
 }
 
+/// Column description of a [\`Ui::table\`](crate::Ui::table).
+#[derive(Clone, Debug)]
+pub struct TableColumn {
+  /// Header label.
+  pub title: String,
+  /// Optional fixed width in logical pixels; remaining width is shared.
+  pub width: Option<f32>,
+  /// Relative width weight when `width` is not set (default 1.0).
+  pub weight: f32,
+}
+
+impl TableColumn {
+  /// Creates a column with automatic width.
+  pub fn new(title: impl Into<String>) -> Self {
+    Self {
+      title: title.into(),
+      width: None,
+      weight: 1.0,
+    }
+  }
+
+  /// Sets a fixed column width.
+  pub fn width(mut self, width: f32) -> Self {
+    self.width = Some(width.max(0.0));
+    self
+  }
+
+  /// Sets a relative width weight.
+  pub fn weight(mut self, weight: f32) -> Self {
+    self.weight = weight.max(0.01);
+    self
+  }
+}
+
+/// A node in a [\`Ui::tree_view\`](crate::Ui::tree_view).
+#[derive(Clone, Debug, Default)]
+pub struct TreeNode {
+  /// Stable identifier reported by selection callbacks.
+  pub id: String,
+  /// Row label.
+  pub label: String,
+  /// Whether the node is expanded initially.
+  pub expanded: bool,
+  /// Nested children.
+  pub children: Vec<TreeNode>,
+}
+
+impl TreeNode {
+  /// Creates a tree node with the given id and label.
+  pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
+    Self {
+      id: id.into(),
+      label: label.into(),
+      expanded: false,
+      children: Vec::new(),
+    }
+  }
+
+  /// Marks the node as expanded initially.
+  pub fn expanded(mut self, expanded: bool) -> Self {
+    self.expanded = expanded;
+    self
+  }
+
+  /// Appends a child node.
+  pub fn child(mut self, child: TreeNode) -> Self {
+    self.children.push(child);
+    self
+  }
+}
+
+/// A menu in an in-window menu bar.
+#[derive(Clone)]
+pub struct MenuBarMenu {
+  /// Title shown in the bar.
+  pub title: String,
+  /// Entries shown when the menu is opened.
+  pub items: Vec<ContextMenuItem>,
+}
+
+impl MenuBarMenu {
+  /// Creates a menu bar entry.
+  pub fn new(title: impl Into<String>, items: Vec<ContextMenuItem>) -> Self {
+    Self {
+      title: title.into(),
+      items,
+    }
+  }
+}
+
+impl std::fmt::Debug for MenuBarMenu {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("MenuBarMenu")
+      .field("title", &self.title)
+      .field("items", &self.items)
+      .finish()
+  }
+}
+
+/// A styled run of text inside a [\`Ui::rich_text\`](crate::Ui::rich_text) widget.
+#[derive(Clone, Debug)]
+pub struct TextSpan {
+  /// Text content.
+  pub text: String,
+  /// Optional color override (defaults to the theme text color).
+  pub color: Option<Color>,
+  /// Font weight.
+  pub weight: FontWeight,
+  /// Optional font family override.
+  pub font: Option<String>,
+}
+
+impl TextSpan {
+  /// Creates a plain text span.
+  pub fn new(text: impl Into<String>) -> Self {
+    Self {
+      text: text.into(),
+      color: None,
+      weight: FontWeight::Regular,
+      font: None,
+    }
+  }
+
+  /// Sets the span color.
+  pub fn color(mut self, color: Color) -> Self {
+    self.color = Some(color);
+    self
+  }
+
+  /// Sets the span font weight.
+  pub fn weight(mut self, weight: FontWeight) -> Self {
+    self.weight = weight;
+    self
+  }
+
+  /// Sets the span font family.
+  pub fn font(mut self, font: impl Into<String>) -> Self {
+    self.font = Some(font.into());
+    self
+  }
+}
+
+/// Callback used to obtain the label of a virtualized row.
+pub type VirtualLabel = Arc<dyn Fn(usize) -> String + Send + Sync>;
+
+/// Callback receiving a painter to draw a custom widget.
+pub type CustomPaint = Arc<dyn Fn(&mut crate::render::Painter) + Send + Sync>;
+
 /// Describes the widget rendered by a node.
 pub(crate) enum WidgetKind {
   Column,
   Grid {
     columns: usize,
-    /// Optional relative column width weights (e.g. [1.0, 2.0]).
-    weights: Option<Vec<f32>>,
+    /// Optional column track sizes (`fr`, `px`, `percent`).
+    tracks: Option<Vec<TrackSize>>,
+  },
+  Table {
+    columns: Vec<TableColumn>,
+    rows: Vec<Vec<String>>,
+    selected: Option<usize>,
+    on_select: Option<IndexAction>,
+  },
+  TreeView {
+    nodes: Vec<TreeNode>,
+    selected: Option<String>,
+    on_select: Option<StringAction>,
+  },
+  VirtualList {
+    count: usize,
+    item_height: f32,
+    label: VirtualLabel,
+    on_select: Option<IndexAction>,
+  },
+  MenuBar {
+    menus: Vec<MenuBarMenu>,
+  },
+  RichText {
+    spans: Vec<TextSpan>,
+    wrap: bool,
+  },
+  Custom {
+    paint: CustomPaint,
   },
   Panel,
   Scroll {
@@ -755,11 +1067,46 @@ impl std::fmt::Debug for WidgetKind {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     match self {
       Self::Column => write!(f, "Column"),
-      Self::Grid { columns, weights } => f
+      Self::Grid { columns, tracks } => f
         .debug_struct("Grid")
         .field("columns", columns)
-        .field("weights", weights)
+        .field("tracks", tracks)
         .finish(),
+      Self::Table {
+        columns,
+        rows,
+        selected,
+        ..
+      } => f
+        .debug_struct("Table")
+        .field("columns", &columns.len())
+        .field("rows", &rows.len())
+        .field("selected", selected)
+        .finish(),
+      Self::TreeView {
+        nodes, selected, ..
+      } => f
+        .debug_struct("TreeView")
+        .field("nodes", &nodes.len())
+        .field("selected", selected)
+        .finish(),
+      Self::VirtualList {
+        count, item_height, ..
+      } => f
+        .debug_struct("VirtualList")
+        .field("count", count)
+        .field("item_height", item_height)
+        .finish(),
+      Self::MenuBar { menus } => f
+        .debug_struct("MenuBar")
+        .field("menus", &menus.len())
+        .finish(),
+      Self::RichText { spans, wrap } => f
+        .debug_struct("RichText")
+        .field("spans", &spans.len())
+        .field("wrap", wrap)
+        .finish(),
+      Self::Custom { .. } => write!(f, "Custom"),
       Self::Panel => write!(f, "Panel"),
       Self::Scroll { max_height } => f
         .debug_struct("Scroll")
@@ -901,6 +1248,10 @@ pub(crate) struct NodeLayout {
   pub rect: Rect,
   /// Wrapped text lines for labels and buttons (logical content).
   pub lines: Vec<String>,
+  /// Styled runs per line for rich text widgets.
+  pub styled_lines: Vec<Vec<TextSpan>>,
+  /// Computed sub-rects (menu bar titles, table headers).
+  pub item_rects: Vec<Rect>,
   /// Content size of scroll containers (logical).
   pub content_width: f32,
   pub content_height: f32,
@@ -952,6 +1303,13 @@ impl Node {
         | WidgetKind::Slider { .. }
         | WidgetKind::Tabs { .. }
         | WidgetKind::Collapsible { .. }
+        | WidgetKind::Table {
+          on_select: Some(_),
+          ..
+        }
+        | WidgetKind::TreeView { .. }
+        | WidgetKind::VirtualList { .. }
+        | WidgetKind::MenuBar { .. }
     );
     Self {
       id,
@@ -983,6 +1341,8 @@ impl WidgetKind {
         | Self::Slider { .. }
         | Self::Tabs { .. }
         | Self::Collapsible { .. }
+        | Self::TreeView { .. }
+        | Self::VirtualList { .. }
     )
   }
 }

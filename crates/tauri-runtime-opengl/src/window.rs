@@ -119,6 +119,7 @@ pub struct WindowEntry {
   pub(crate) screenshot_taken: bool,
   pub(crate) pointer_cursor: bool,
   pub(crate) active_touch: Option<u64>,
+  pub(crate) accesskit: Option<accesskit_winit::Adapter>,
   pub(crate) destroyed: bool,
 }
 
@@ -181,6 +182,10 @@ impl WindowEntry {
           }
         }
       }
+    }
+    if let Some(adapter) = self.accesskit.as_mut() {
+      let ui = &self.ui;
+      adapter.update_if_active(|| ui.accesskit_tree_update());
     }
     if let Err(err) = self.gl_surface.swap_buffers(&self.gl_context) {
       log::error!("failed to swap OpenGL buffers: {err}");

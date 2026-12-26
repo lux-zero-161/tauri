@@ -100,6 +100,7 @@ pub(crate) type TaskFn<T> =
 pub(crate) enum Message<T: UserEvent> {
   UserEvent(T),
   Task(TaskFn<T>),
+  Accessibility(accesskit_winit::Event),
   RequestExit(i32),
 }
 
@@ -108,6 +109,7 @@ impl<T: UserEvent> fmt::Debug for Message<T> {
     match self {
       Self::UserEvent(e) => f.debug_tuple("UserEvent").field(e).finish(),
       Self::Task(_) => f.write_str("Task"),
+      Self::Accessibility(_) => f.write_str("Accessibility"),
       Self::RequestExit(code) => f.debug_tuple("RequestExit").field(code).finish(),
     }
   }
@@ -128,6 +130,12 @@ impl<T: UserEvent> fmt::Debug for Context<T> {
     f.debug_struct("Context")
       .field("main_thread_id", &self.main_thread_id)
       .finish()
+  }
+}
+
+impl<T: UserEvent> From<accesskit_winit::Event> for Message<T> {
+  fn from(event: accesskit_winit::Event) -> Self {
+    Self::Accessibility(event)
   }
 }
 

@@ -22,6 +22,9 @@ The example demonstrates:
 * rebuilding the UI from callbacks via `window.ui(...)`, including opening/closing a modal;
 * theme switching at runtime, a gradient sidebar, weighted grid template buttons and a
   context menu with a checkable item and a separator;
+* an "Advanced" page (page 3) with an in-window menu bar with nested submenu, table, tree
+  view, virtualized list, rich text with shaped Arabic/Devanagari and color emoji,
+  frosted-glass backdrop blur, a custom-painted widget and toasts;
 * an optional second window (`NATIVE_UI_MULTI=1`).
 
 ## Verification environment variables
@@ -29,7 +32,8 @@ The example demonstrates:
 | Variable | Effect |
 | --- | --- |
 | `NATIVE_UI_AUTO_EXIT_MS=<ms>` | exits automatically (used by automated runs) |
-| `NATIVE_UI_PAGE=0\|1\|2` | initial page: dashboard, widgets, list |
+| `NATIVE_UI_PAGE=0\|1\|2\|3` | initial page: dashboard, widgets, list, advanced |
 | `NATIVE_UI_MULTI=1` | opens a second window |
 | `TAURI_OPENGL_SCREENSHOT=<path.png>` | saves the first rendered frame (debug builds) |
 | `TAURI_OPENGL_SCREENSHOT_DELAY_MS=<ms>` | capture delay (default 900) |
+| `TAURI_OPENGL_ACCESSKIT=0` | disables the AccessKit window adapter |

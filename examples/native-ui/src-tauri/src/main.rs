@@ -9,7 +9,7 @@
 //!
 //! Environment variables used for automated verification:
 //! - `NATIVE_UI_AUTO_EXIT_MS`: exits the application after the given delay.
-//! - `NATIVE_UI_PAGE`: initial page (`0` dashboard, `1` widgets, `2` list).
+//! - `NATIVE_UI_PAGE`: initial page (`0` dashboard, `1` widgets, `2` list, `3` advanced).
 //! - `TAURI_OPENGL_SCREENSHOT`: handled by the runtime, saves the first frame as PNG.
 
 use std::{sync::Mutex, time::Duration};
@@ -17,7 +17,8 @@ use std::{sync::Mutex, time::Duration};
 use tauri::{
   AppHandle, Manager, State,
   ui::{
-    AnimationSpec, ButtonKind, Color, ContainerStyle, ContextMenuItem, Icon, ImageSource, Theme, Ui,
+    AnimationSpec, ButtonKind, Color, ContainerStyle, ContextMenuItem, FontWeight, Icon,
+    ImageSource, MenuBarMenu, TableColumn, TextAlign, TextSpan, Theme, TreeNode, Ui,
   },
 };
 
@@ -36,10 +37,15 @@ struct AppState {
   notifications: bool,
   volume: f32,
   tab: usize,
-  advanced_open: bool,
   notes: String,
   token: String,
   show_modal: bool,
+  table_row: Option<usize>,
+  tree_selected: String,
+  vlist_selected: Option<usize>,
+  pending_toast: Option<String>,
+  menu_action: String,
+  advanced_open: bool,
 }
 
 impl Default for AppState {
@@ -63,6 +69,11 @@ impl Default for AppState {
       notes: String::new(),
       token: String::new(),
       show_modal: false,
+      table_row: None,
+      tree_selected: String::new(),
+      vlist_selected: None,
+      pending_toast: None,
+      menu_action: String::from("No menu action yet"),
     }
   }
 }
@@ -88,7 +99,18 @@ fn refresh(app: &AppHandle) {
   let snapshot = app.state::<Mutex<AppState>>().lock().unwrap().clone();
   if let Some(window) = app.get_webview_window("main") {
     let app_handle = app.clone();
-    let _ = window.ui(move |ui| build_ui(ui, &app_handle, &snapshot));
+    let _ = window.ui(move |ui| {
+      build_ui(ui, &app_handle, &snapshot);
+      if let Some(message) = app_handle
+        .state::<Mutex<AppState>>()
+        .lock()
+        .unwrap()
+        .pending_toast
+        .take()
+      {
+        ui.toast(message, 2600);
+      }
+    });
   }
 }
 
@@ -186,7 +208,10 @@ fn build_sidebar(ui: &mut Ui, app: &AppHandle, snap: &AppState, theme: &Theme) {
       ui.caption("Native OpenGL UI");
       ui.spacer(0.0, 6.0);
 
-      for (index, label) in ["Dashboard", "Widgets", "List"].iter().enumerate() {
+      for (index, label) in ["Dashboard", "Widgets", "List", "Advanced"]
+        .iter()
+        .enumerate()
+      {
         let active = snap.page == index as u8;
         let app_c = app.clone();
         ui.button_with(
@@ -277,6 +302,7 @@ fn build_content(ui: &mut Ui, app: &AppHandle, snap: &AppState, theme: &Theme) {
     |ui| match snap.page {
       1 => build_widgets_page(ui, app, snap, theme),
       2 => build_list_page(ui, app, snap, theme),
+      3 => build_advanced_page(ui, app, snap, theme),
       _ => build_dashboard_page(ui, app, snap, theme),
     },
   );
@@ -701,6 +727,355 @@ fn build_widgets_page(ui: &mut Ui, app: &AppHandle, snap: &AppState, theme: &The
       );
     },
   );
+}
+
+fn build_advanced_page(ui: &mut Ui, app: &AppHandle, snap: &AppState, theme: &Theme) {
+  ui.heading("Advanced native widgets")
+    .animate(AnimationSpec::slide_in_y(10.0, 220));
+  ui.caption("Menu bar, tables, tree view, virtualized list, rich text, shaping/emoji, backdrop blur, custom painter and toasts.");
+
+  // In-window menu bar.
+  let app_new = app.clone();
+  let app_open = app.clone();
+  let app_menu_toast = app.clone();
+  let app_theme = app.clone();
+  let app_nested = app.clone();
+  ui.menu_bar(
+    "menubar",
+    vec![
+      MenuBarMenu::new(
+        "File",
+        vec![
+          ContextMenuItem::new("New file", move || {
+            app_new
+              .state::<Mutex<AppState>>()
+              .lock()
+              .unwrap()
+              .menu_action = "File → New file".into();
+            refresh(&app_new);
+          }),
+          ContextMenuItem::new("Open…", move || {
+            app_open
+              .state::<Mutex<AppState>>()
+              .lock()
+              .unwrap()
+              .menu_action = "File → Open".into();
+            refresh(&app_open);
+          }),
+          ContextMenuItem::separator(),
+          ContextMenuItem::new("Show toast", move || {
+            {
+              let app_state = app_menu_toast.state::<Mutex<AppState>>();
+              let mut state = app_state.lock().unwrap();
+              state.menu_action = "File → Show toast".into();
+              state.pending_toast = Some("Action triggered from the menu bar".into());
+            }
+            refresh(&app_menu_toast);
+          }),
+        ],
+      ),
+      MenuBarMenu::new(
+        "View",
+        vec![
+          ContextMenuItem::new("Toggle theme", move || {
+            {
+              let app_state = app_theme.state::<Mutex<AppState>>();
+              let mut state = app_state.lock().unwrap();
+              state.dark = !state.dark;
+              state.menu_action = "View → Toggle theme".into();
+            }
+            refresh(&app_theme);
+          })
+          .checked(snap.dark),
+          ContextMenuItem::submenu(
+            "More",
+            vec![ContextMenuItem::new("Nested action", move || {
+              app_nested
+                .state::<Mutex<AppState>>()
+                .lock()
+                .unwrap()
+                .menu_action = "View → More → Nested action".into();
+              refresh(&app_nested);
+            })],
+          ),
+        ],
+      ),
+    ],
+  );
+  ui.caption(format!("Last menu action: {}", snap.menu_action));
+
+  // Table, tree view and virtualized list.
+  ui.row_with(ContainerStyle::new().gap(14.0).wrap(true), |ui| {
+    ui.column_with(
+      ContainerStyle::new()
+        .gap(8.0)
+        .grow(1.0)
+        .padding(12.0)
+        .radius(10.0)
+        .background(theme.surface)
+        .border(1.0, theme.border),
+      |ui| {
+        ui.label_styled(
+          "Table",
+          16.0,
+          FontWeight::Semibold,
+          None,
+          TextAlign::Left,
+          false,
+        );
+        let app_table = app.clone();
+        ui.table(
+          "files",
+          &[
+            TableColumn::new("Name").weight(2.0),
+            TableColumn::new("Kind").weight(1.0),
+            TableColumn::new("Size").width(74.0),
+          ],
+          vec![
+            vec!["main.rs".into(), "Rust".into(), "4 KB".into()],
+            vec!["render.rs".into(), "Rust".into(), "72 KB".into()],
+            vec!["icon.png".into(), "Image".into(), "12 KB".into()],
+            vec!["README.md".into(), "Markdown".into(), "2 KB".into()],
+          ],
+          snap.table_row,
+          move |row| {
+            app_table
+              .state::<Mutex<AppState>>()
+              .lock()
+              .unwrap()
+              .table_row = Some(row);
+            refresh(&app_table);
+          },
+        );
+        ui.caption(match snap.table_row {
+          Some(row) => format!("Selected table row {row}"),
+          None => "Click a table row".into(),
+        });
+      },
+    );
+
+    ui.column_with(
+      ContainerStyle::new()
+        .gap(8.0)
+        .grow(1.0)
+        .padding(12.0)
+        .radius(10.0)
+        .background(theme.surface)
+        .border(1.0, theme.border),
+      |ui| {
+        ui.label_styled(
+          "Tree view",
+          16.0,
+          FontWeight::Semibold,
+          None,
+          TextAlign::Left,
+          false,
+        );
+        let app_tree = app.clone();
+        ui.tree_view(
+          "tree",
+          vec![
+            TreeNode::new("root", "Project")
+              .expanded(true)
+              .child(
+                TreeNode::new("src", "src")
+                  .expanded(true)
+                  .child(TreeNode::new("main", "main.rs"))
+                  .child(TreeNode::new("ui", "ui")),
+              )
+              .child(TreeNode::new("assets", "assets").child(TreeNode::new("icon", "icon.png"))),
+          ],
+          Some(snap.tree_selected.as_str()),
+          move |id| {
+            app_tree
+              .state::<Mutex<AppState>>()
+              .lock()
+              .unwrap()
+              .tree_selected = id;
+            refresh(&app_tree);
+          },
+        );
+        ui.caption(format!("Selected tree node: {}", snap.tree_selected));
+
+        ui.label_styled(
+          "Virtualized list",
+          16.0,
+          FontWeight::Semibold,
+          None,
+          TextAlign::Left,
+          false,
+        );
+        let app_vlist = app.clone();
+        ui.virtual_list(
+          "vlist",
+          10_000,
+          26.0,
+          132.0,
+          move |index| {
+            app_vlist
+              .state::<Mutex<AppState>>()
+              .lock()
+              .unwrap()
+              .vlist_selected = Some(index);
+            refresh(&app_vlist);
+          },
+          |index| format!("Virtual row #{index} (only visible rows are drawn)"),
+        );
+        ui.caption(match snap.vlist_selected {
+          Some(index) => format!("Selected virtual row {index}"),
+          None => "Scroll and click a row".into(),
+        });
+      },
+    );
+  });
+
+  // Rich text, shaping / emoji and backdrop blur.
+  ui.row_with(ContainerStyle::new().gap(14.0).wrap(true), |ui| {
+    ui.column_with(
+      ContainerStyle::new()
+        .gap(10.0)
+        .grow(1.0)
+        .padding(14.0)
+        .radius(10.0)
+        .background(theme.surface)
+        .border(1.0, theme.border),
+      |ui| {
+        ui.label_styled("Rich text & shaping", 16.0, FontWeight::Semibold, None, TextAlign::Left, false);
+        ui.rich_text(vec![
+          TextSpan::new("Bold ").weight(FontWeight::Bold),
+          TextSpan::new("accent ").color(theme.accent_hover),
+          TextSpan::new("muted ").color(theme.text_muted),
+          TextSpan::new("regular · "),
+          TextSpan::new("مرحبا بالعالم").weight(FontWeight::Medium),
+          TextSpan::new(" · "),
+          TextSpan::new("नमस्ते · 🚀 🎮 ✅"),
+        ]);
+        ui.caption("Arabic/Hebrew/Indic shaping via rustybuzz + unicode-bidi, fallback chains and color emoji via swash.");
+      },
+    );
+
+    // Frosted glass panel over colorful tiles (backdrop blur).
+    ui.column_with(
+      ContainerStyle::new()
+        .width(300.0)
+        .height(140.0)
+        .padding(10.0)
+        .radius(10.0)
+        .background(theme.surface)
+        .border(1.0, theme.border),
+      |ui| {
+        ui.row_with(ContainerStyle::new().gap(0.0).height(120.0), |ui| {
+          for (i, color) in [
+            0xef4444, 0xf59e0b, 0x10b981, 0x3b82f6, 0x8b5cf6, 0xec4899, 0x14b8a6, 0xf97316,
+          ]
+          .iter()
+          .enumerate()
+          {
+            ui.column_with(
+              ContainerStyle::new()
+                .grow(1.0)
+                .height(120.0)
+                .background(Color::from_hex(*color)),
+              |_ui| {},
+            )
+            .z_index(0);
+            let _ = i;
+          }
+          ui.column_with(
+            ContainerStyle::new()
+              .width(240.0)
+              .height(84.0)
+              .padding(14.0)
+              .radius(12.0)
+              .backdrop_blur(16.0)
+              .background(Color::rgba(0.95, 0.97, 1.0, 0.42))
+              .border(1.0, Color::rgba(1.0, 1.0, 1.0, 0.5)),
+            |ui| {
+              ui.label_styled("Frosted glass", 17.0, FontWeight::Semibold, Some(Color::WHITE), TextAlign::Left, false);
+              ui.caption("Backdrop blur 16 px");
+            },
+          )
+          .absolute(16.0, 16.0)
+          .z_index(5);
+        });
+      },
+    );
+  });
+
+  // Custom painted widget.
+  let accent = theme.accent;
+  let text_color = theme.text;
+  let muted = theme.text_muted;
+  ui.custom("custom", 320.0, 74.0, move |p| {
+    let rect = p.rect();
+    let scale = p.scale();
+    let radius = 12.0 * scale;
+    p.fill_rounded(rect, Color::from_hex(0x111827), radius);
+    let bar = tauri::ui::Rect::new(
+      rect.x + 14.0 * scale,
+      rect.y + 46.0 * scale,
+      (rect.width - 28.0 * scale) * 0.68,
+      10.0 * scale,
+    );
+    p.fill_rounded(bar, accent, 5.0 * scale);
+    let track = tauri::ui::Rect::new(
+      rect.x + 14.0 * scale,
+      rect.y + 46.0 * scale,
+      rect.width - 28.0 * scale,
+      10.0 * scale,
+    );
+    p.fill_rounded(
+      tauri::ui::Rect::new(
+        track.x + bar.width,
+        track.y,
+        track.width - bar.width,
+        track.height,
+      ),
+      Color::rgba(1.0, 1.0, 1.0, 0.12),
+      5.0 * scale,
+    );
+    p.text(
+      "Custom painter",
+      rect.x + 14.0 * scale,
+      rect.y + 25.0 * scale,
+      17.0 * scale,
+      text_color,
+      FontWeight::Bold,
+    );
+    p.text(
+      "GPU primitives + raw GL escape hatch",
+      rect.x + 14.0 * scale,
+      rect.y + 40.0 * scale,
+      11.0 * scale,
+      muted,
+      FontWeight::Regular,
+    );
+  });
+  ui.caption(
+    "Custom widgets receive a Painter with rect/gradient/text/icon primitives and raw glow access.",
+  );
+
+  ui.row_with(ContainerStyle::new().gap(10.0), |ui| {
+    let app_toast = app.clone();
+    ui.button("Show toast", move || {
+      let app_state = app_toast.state::<Mutex<AppState>>();
+      let mut state = app_state.lock().unwrap();
+      state.pending_toast = Some("Settings saved".into());
+      drop(state);
+      refresh(&app_toast);
+    });
+    let app_clear = app.clone();
+    ui.button_secondary("Clear selection", move || {
+      let app_state = app_clear.state::<Mutex<AppState>>();
+      let mut state = app_state.lock().unwrap();
+      state.table_row = None;
+      state.tree_selected.clear();
+      state.vlist_selected = None;
+      drop(state);
+      refresh(&app_clear);
+    });
+    ui.caption("Toasts stack bottom-right and fade automatically.");
+  });
 }
 
 fn build_list_page(ui: &mut Ui, app: &AppHandle, snap: &AppState, theme: &Theme) {

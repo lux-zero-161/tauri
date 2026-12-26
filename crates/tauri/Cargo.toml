@@ -193,6 +193,9 @@ tracing = ["dep:tracing", "tauri-macros/tracing", "tauri-runtime-opengl?/tracing
 test = []
 compression = ["tauri-macros/compression", "tauri-utils/compression"]
 opengl = ["tauri-runtime-opengl"]
+# Backwards-compatible alias so third-party plugins that request the old
+# `wry` feature resolve against the native OpenGL runtime.
+wry = ["opengl"]
 # TODO: Remove in v3 - wry does not have this feature anymore
 objc-exception = []
 # TODO: Remove in v3 - muda does not have this feature anymore

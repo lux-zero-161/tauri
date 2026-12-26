@@ -135,9 +135,17 @@ fn create_window_on_main<T: UserEvent, F: Fn(RawWindow<'_>) + Send + 'static>(
 ) -> Result<DetachedWindow<T, crate::OpenGl<T>>> {
   let PendingWindow {
     label,
-    window_builder,
+    mut window_builder,
     webview,
   } = pending;
+  let desired_visible = window_builder.visible;
+  let accesskit_enabled = std::env::var("TAURI_OPENGL_ACCESSKIT")
+    .map(|v| v != "0")
+    .unwrap_or(true);
+  if accesskit_enabled {
+    // The AccessKit winit adapter must be created while the window is hidden.
+    window_builder.visible = false;
+  }
   let window_id = context.next_window_id_for_task();
   let webview_https = webview
     .as_ref()
@@ -169,6 +177,16 @@ fn create_window_on_main<T: UserEvent, F: Fn(RawWindow<'_>) + Send + 'static>(
       Error::WindowOperation(format!("failed to create window/OpenGL display: {err}"))
     })?;
   let window = window.ok_or(Error::CreateWindow)?;
+  let accesskit = if accesskit_enabled {
+    Some(accesskit_winit::Adapter::with_event_loop_proxy(
+      event_loop,
+      &window,
+      context.proxy.clone(),
+    ))
+  } else {
+    None
+  };
+  window.set_visible(desired_visible);
   window.set_ime_allowed(true);
 
   let raw_handle = window.window_handle().ok().map(|handle| handle.as_raw());
@@ -265,6 +283,7 @@ fn create_window_on_main<T: UserEvent, F: Fn(RawWindow<'_>) + Send + 'static>(
     screenshot_taken: false,
     pointer_cursor: false,
     active_touch: None,
+    accesskit,
     destroyed: false,
   };
   state
@@ -544,6 +563,14 @@ fn handle_window_event<T: UserEvent>(
   window_id: WindowId,
   event: WinitWindowEvent,
 ) {
+  if let Some(cell) = state.window(window_id) {
+    if let Ok(mut entry) = cell.try_borrow_mut() {
+      let entry = &mut *entry;
+      if let Some(adapter) = entry.accesskit.as_mut() {
+        adapter.process_event(entry.window.as_ref(), &event);
+      }
+    }
+  }
   match event {
     WinitWindowEvent::CloseRequested => {
       close_window_request(event_loop, context, state, window_id);
@@ -1015,6 +1042,23 @@ impl<T: UserEvent> ApplicationHandler<Message<T>> for AppHandler<T> {
     match event {
       Message::UserEvent(event) => self.state.emit(RunEvent::UserEvent(event)),
       Message::Task(task) => task(event_loop, &self.context, &self.state),
+      Message::Accessibility(event) => {
+        if let Some(wid) = window_id_for_winit(&self.state, event.window_id) {
+          if let Some(cell) = self.state.window(wid) {
+            if let Ok(mut entry_ref) = cell.try_borrow_mut() {
+              let entry = &mut *entry_ref;
+              if let (Some(adapter), ui) = (entry.accesskit.as_mut(), &entry.ui) {
+                if matches!(
+                  event.window_event,
+                  accesskit_winit::WindowEvent::InitialTreeRequested
+                ) {
+                  adapter.update_if_active(|| ui.accesskit_tree_update());
+                }
+              }
+            }
+          }
+        }
+      }
       Message::RequestExit(code) => {
         request_exit(event_loop, &self.context, &self.state, Some(code))
       }

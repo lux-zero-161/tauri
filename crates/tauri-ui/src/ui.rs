@@ -17,8 +17,10 @@ use crate::{
   geometry::{AlignItems, FlexDirection, FontWeight, JustifyContent, Padding, Rect, TextAlign},
   theme::Theme,
   widget::{
-    Action, AnimationSpec, BoolAction, ButtonKind, ContainerStyle, ContextMenuItem, FloatAction,
-    Icon, ImageSource, IndexAction, Node, StringAction, WidgetId, WidgetKind,
+    Action, AnimationSpec, BoolAction, ButtonKind, ContainerStyle, ContextMenuItem, CustomPaint,
+    FloatAction, Icon, ImageSource, IndexAction, MENUBAR_H, MenuBarMenu, Node, StringAction,
+    TABLE_HEADER_H, TABLE_ROW_H, TREE_ROW_H, TableColumn, TextSpan, TrackSize, TreeNode,
+    VirtualLabel, WidgetId, WidgetKind, flatten_tree,
   },
 };
 
@@ -205,6 +207,8 @@ pub(crate) struct NodeState {
   pub hovered_option: Option<usize>,
   pub scroll: f32,
   pub scroll_target: f32,
+  /// Expanded/collapsed overrides for tree views (`path` or `!path`).
+  pub open_paths: Vec<String>,
   /// `(start pointer y, start scroll)` while dragging the scrollbar.
   pub scroll_drag: Option<(f32, f32)>,
   pub anim_started: Option<Instant>,
@@ -233,6 +237,7 @@ impl Default for NodeState {
       hovered_option: None,
       scroll: 0.0,
       scroll_target: 0.0,
+      open_paths: Vec::new(),
       scroll_drag: None,
       anim_started: None,
       seen: 0,
@@ -254,6 +259,22 @@ pub(crate) struct MenuOverlay {
   pub item_rects: Vec<Rect>,
   pub items: Vec<ContextMenuItem>,
   pub hovered: Option<usize>,
+  /// Optional anchor (x, y) for menu-bar menus instead of pointer placement.
+  pub anchor: Option<(f32, f32)>,
+  /// Index of the primary item whose submenu is open.
+  pub submenu_open: Option<usize>,
+  pub submenu_rect: Option<Rect>,
+  pub submenu_item_rects: Vec<Rect>,
+  pub submenu_items: Vec<ContextMenuItem>,
+  pub submenu_hovered: Option<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ToastOverlay {
+  pub text: String,
+  pub shown_at: Option<Instant>,
+  pub duration_ms: u32,
+  pub rect: Rect,
 }
 
 #[derive(Debug)]
@@ -394,6 +415,19 @@ impl Response<'_> {
     self
   }
 
+  /// CSS-like `fr` shorthand for [`Response::grow`].
+  pub fn fr(self, factor: f32) -> Self {
+    self.grow(factor)
+  }
+
+  /// Enables a blurred backdrop behind this widget.
+  pub fn backdrop_blur(self, radius: f32) -> Self {
+    if let Some(node) = self.ui.node_mut(self.id) {
+      node.style.backdrop_blur = radius.max(0.0);
+    }
+    self
+  }
+
   /// Sets the opacity multiplier.
   pub fn opacity(self, opacity: f32) -> Self {
     if let Some(node) = self.ui.node_mut(self.id) {
@@ -472,8 +506,10 @@ pub struct Ui {
   modifiers: Modifiers,
   pressed_on: Option<WidgetId>,
   pub(crate) hovered: Option<WidgetId>,
-  pointer: Option<(f32, f32)>,
+  pub(crate) pointer: Option<(f32, f32)>,
   pointer_phys: Option<(f32, f32)>,
+  dirty_regions: Vec<Rect>,
+  needs_full_redraw: bool,
   pub(crate) viewport: (u32, u32),
   pub(crate) scale: f64,
   pub(crate) dirty_layout: bool,
@@ -487,6 +523,8 @@ pub struct Ui {
   pub(crate) dropdown_overlay: Option<DropdownOverlay>,
   pub(crate) menu_overlay: Option<MenuOverlay>,
   pub(crate) tooltip_overlay: Option<TooltipOverlay>,
+  pub(crate) toasts: Vec<ToastOverlay>,
+  pub(crate) menu_bar_active: Option<(WidgetId, usize)>,
   pub(crate) animations_running: bool,
 }
 
@@ -537,6 +575,8 @@ impl Ui {
       hovered: None,
       pointer: None,
       pointer_phys: None,
+      dirty_regions: Vec::new(),
+      needs_full_redraw: true,
       viewport: (0, 0),
       scale: 1.0,
       dirty_layout: true,
@@ -550,6 +590,8 @@ impl Ui {
       dropdown_overlay: None,
       menu_overlay: None,
       tooltip_overlay: None,
+      toasts: Vec::new(),
+      menu_bar_active: None,
       animations_running: false,
     }
   }
@@ -861,6 +903,44 @@ impl Ui {
       .unwrap_or_default()
   }
 
+  /// Returns rectangles of the currently open submenu items, if any.
+  pub fn context_submenu_item_rects(&self) -> Vec<Rect> {
+    self
+      .menu_overlay
+      .as_ref()
+      .map(|m| m.submenu_item_rects.clone())
+      .unwrap_or_default()
+  }
+
+  /// Returns the title rectangles of an in-window menu bar.
+  pub fn menu_bar_title_rects(&self, id: &str) -> Vec<Rect> {
+    let Some(wid) = self.explicit_keys.get(id).copied() else {
+      return Vec::new();
+    };
+    let Some(node) = self.node(wid) else {
+      return Vec::new();
+    };
+    let rect = node.layout.rect;
+    node
+      .layout
+      .item_rects
+      .iter()
+      .map(|local| {
+        Rect::new(
+          rect.x + local.x,
+          rect.y + local.y,
+          local.width,
+          local.height,
+        )
+      })
+      .collect()
+  }
+
+  /// Returns the absolute rectangle of a widget by its id.
+  pub fn widget_rect_by_id(&self, id: WidgetId) -> Option<Rect> {
+    self.node(id).map(|n| n.layout.rect)
+  }
+
   /// Returns the text of the currently visible tooltip, if any.
   pub fn tooltip_text(&self) -> Option<&str> {
     self.tooltip_overlay.as_ref().map(|t| t.text.as_str())
@@ -979,7 +1059,7 @@ impl Ui {
       None,
       WidgetKind::Grid {
         columns,
-        weights: None,
+        tracks: None,
       },
       style,
       children,
@@ -995,12 +1075,12 @@ impl Ui {
     style: ContainerStyle,
     f: impl FnOnce(&mut Ui),
   ) -> Response<'_> {
-    let weights: Vec<f32> = if weights.is_empty() {
-      vec![1.0]
+    let tracks: Vec<TrackSize> = if weights.is_empty() {
+      vec![TrackSize::fr(1.0)]
     } else {
-      weights.iter().map(|w| w.max(0.01)).collect()
+      weights.iter().map(|w| TrackSize::fr(*w)).collect()
     };
-    let columns = weights.len();
+    let columns = tracks.len();
     let id = self.next_id();
     let children = self.scope_children(id, f);
     self.container_node(
@@ -1008,7 +1088,36 @@ impl Ui {
       None,
       WidgetKind::Grid {
         columns,
-        weights: Some(weights),
+        tracks: Some(tracks),
+      },
+      style,
+      children,
+    );
+    Response { ui: self, id }
+  }
+
+  /// Adds a grid container with explicit track sizes, e.g.
+  /// `ui.grid_tracks(&[px(120.0), fr(1.0)], ContainerStyle::new(), |ui| { ... })`.
+  pub fn grid_tracks(
+    &mut self,
+    tracks: &[TrackSize],
+    style: ContainerStyle,
+    f: impl FnOnce(&mut Ui),
+  ) -> Response<'_> {
+    let tracks: Vec<TrackSize> = if tracks.is_empty() {
+      vec![TrackSize::fr(1.0)]
+    } else {
+      tracks.to_vec()
+    };
+    let columns = tracks.len();
+    let id = self.next_id();
+    let children = self.scope_children(id, f);
+    self.container_node(
+      id,
+      None,
+      WidgetKind::Grid {
+        columns,
+        tracks: Some(tracks),
       },
       style,
       children,
@@ -1671,6 +1780,204 @@ impl Ui {
     Response { ui: self, id }
   }
 
+  /// Adds a data table widget. Each entry of `rows` is one row of cell strings.
+  pub fn table(
+    &mut self,
+    id: &str,
+    columns: &[TableColumn],
+    rows: Vec<Vec<String>>,
+    selected: Option<usize>,
+    on_select: impl FnMut(usize) + Send + 'static,
+  ) -> Response<'_> {
+    let wid = self.named_id(id);
+    self.register_explicit_key(id, wid);
+    let bound = BoundValue::Index(selected.unwrap_or(usize::MAX));
+    {
+      let state = self.prepare_state(wid);
+      if state.bound.as_ref() != Some(&bound) {
+        state.bound = Some(bound);
+        state.index = selected.unwrap_or(usize::MAX);
+      }
+    }
+    let on_select: IndexAction = Arc::new(Mutex::new(Box::new(on_select)));
+    let style = crate::widget::NodeStyle {
+      radius: 8.0,
+      border_width: 1.0,
+      background: Some(self.theme.surface),
+      border_color: Some(self.theme.border),
+      ..Default::default()
+    };
+    let node = Node::new(
+      wid,
+      WidgetKind::Table {
+        columns: columns.to_vec(),
+        rows,
+        selected,
+        on_select: Some(on_select),
+      },
+      style,
+    );
+    self.push_node(node);
+    Response { ui: self, id: wid }
+  }
+
+  /// Adds a hierarchical tree view. Clicking the disclosure arrow expands or
+  /// collapses a node; clicking a row reports its id.
+  pub fn tree_view(
+    &mut self,
+    id: &str,
+    nodes: Vec<TreeNode>,
+    selected: Option<&str>,
+    on_select: impl FnMut(String) + Send + 'static,
+  ) -> Response<'_> {
+    let wid = self.named_id(id);
+    self.register_explicit_key(id, wid);
+    let on_select: StringAction = Arc::new(Mutex::new(Box::new(on_select)));
+    let style = crate::widget::NodeStyle {
+      radius: 8.0,
+      padding: Padding::xy(6.0, 4.0),
+      background: Some(self.theme.surface),
+      border_width: 1.0,
+      border_color: Some(self.theme.border),
+      ..Default::default()
+    };
+    let node = Node::new(
+      wid,
+      WidgetKind::TreeView {
+        nodes,
+        selected: selected.map(str::to_string),
+        on_select: Some(on_select),
+      },
+      style,
+    );
+    self.push_node(node);
+    Response { ui: self, id: wid }
+  }
+
+  /// Adds a virtualized list that only paints visible rows. The label closure
+  /// is called per visible row at paint time, so large collections stay cheap.
+  pub fn virtual_list(
+    &mut self,
+    id: &str,
+    count: usize,
+    item_height: f32,
+    height: f32,
+    on_select: impl FnMut(usize) + Send + 'static,
+    label: impl Fn(usize) -> String + Send + Sync + 'static,
+  ) -> Response<'_> {
+    let wid = self.named_id(id);
+    self.register_explicit_key(id, wid);
+    let on_select: IndexAction = Arc::new(Mutex::new(Box::new(on_select)));
+    let label: VirtualLabel = Arc::new(label);
+    let style = crate::widget::NodeStyle {
+      width: Some(260.0),
+      height: Some(height.max(1.0)),
+      radius: 8.0,
+      border_width: 1.0,
+      background: Some(self.theme.surface),
+      border_color: Some(self.theme.border),
+      ..Default::default()
+    };
+    let node = Node::new(
+      wid,
+      WidgetKind::VirtualList {
+        count,
+        item_height: item_height.max(1.0),
+        label,
+        on_select: Some(on_select),
+      },
+      style,
+    );
+    self.push_node(node);
+    Response { ui: self, id: wid }
+  }
+
+  /// Adds an in-window menu bar. Clicking a title opens its items in a
+  /// popup menu anchored below the title.
+  pub fn menu_bar(&mut self, id: &str, menus: Vec<MenuBarMenu>) -> Response<'_> {
+    let wid = self.named_id(id);
+    self.register_explicit_key(id, wid);
+    let style = crate::widget::NodeStyle {
+      background: Some(self.theme.surface),
+      border_width: 1.0,
+      border_color: Some(self.theme.border),
+      padding: Padding::xy(4.0, 0.0),
+      ..Default::default()
+    };
+    let node = Node::new(wid, WidgetKind::MenuBar { menus }, style);
+    self.push_node(node);
+    Response { ui: self, id: wid }
+  }
+
+  /// Adds rich text built from styled spans.
+  pub fn rich_text(&mut self, spans: Vec<TextSpan>) -> Response<'_> {
+    let id = self.next_id();
+    let style = crate::widget::NodeStyle::default();
+    let node = Node::new(id, WidgetKind::RichText { spans, wrap: true }, style);
+    self.push_node(node);
+    Response { ui: self, id }
+  }
+
+  /// Adds rich text with control over wrapping.
+  pub fn rich_text_with(&mut self, spans: Vec<TextSpan>, wrap: bool) -> Response<'_> {
+    let id = self.next_id();
+    let style = crate::widget::NodeStyle::default();
+    let node = Node::new(id, WidgetKind::RichText { spans, wrap }, style);
+    self.push_node(node);
+    Response { ui: self, id }
+  }
+
+  /// Adds a custom-painted widget. The callback receives a [`crate::render::Painter`]
+  /// with drawing primitives and access to the raw OpenGL context.
+  pub fn custom(
+    &mut self,
+    id: &str,
+    width: f32,
+    height: f32,
+    paint: impl Fn(&mut crate::render::Painter) + Send + Sync + 'static,
+  ) -> Response<'_> {
+    self.custom_with(id, ContainerStyle::new().width(width).height(height), paint)
+  }
+
+  /// Adds a custom-painted widget with a custom container style.
+  pub fn custom_with(
+    &mut self,
+    id: &str,
+    style: ContainerStyle,
+    paint: impl Fn(&mut crate::render::Painter) + Send + Sync + 'static,
+  ) -> Response<'_> {
+    let wid = self.named_id(id);
+    self.register_explicit_key(id, wid);
+    let paint: CustomPaint = Arc::new(paint);
+    let node = Node::new(
+      wid,
+      WidgetKind::Custom { paint },
+      crate::widget::NodeStyle::from_container(&style),
+    );
+    self.push_node(node);
+    Response { ui: self, id: wid }
+  }
+
+  /// Shows a transient toast notification (bottom-right stack).
+  pub fn toast(&mut self, text: impl Into<String>, duration_ms: u32) {
+    self.toasts.push(ToastOverlay {
+      text: text.into(),
+      shown_at: None,
+      duration_ms: duration_ms.max(200),
+      rect: Rect::default(),
+    });
+  }
+
+  /// Returns the rectangles of the currently active toasts.
+  pub fn toast_rects(&self) -> Vec<Rect> {
+    self
+      .toasts
+      .iter()
+      .filter(|t| t.shown_at.is_some())
+      .map(|t| t.rect)
+      .collect()
+  }
+
   /// Adds a modal dialog overlay. Clicking the backdrop, the Close button or
   /// pressing Escape queues `on_close`; the caller is expected to update its
   /// `open` flag and rebuild the UI.
@@ -1738,6 +2045,17 @@ impl Ui {
         self.pressed_on = None;
       }
     }
+    if let Some(menu) = &self.menu_overlay {
+      if self.node(menu.node_id).is_none() {
+        self.menu_overlay = None;
+        self.menu_bar_active = None;
+      }
+    }
+    if let Some((id, _)) = self.menu_bar_active {
+      if self.node(id).is_none() {
+        self.menu_bar_active = None;
+      }
+    }
     if let Some(overlay) = &self.dropdown_overlay {
       let valid = self.node(overlay.node_id).is_some()
         && self
@@ -1789,6 +2107,46 @@ impl Ui {
   fn to_logical(&self, x: f32, y: f32) -> (f32, f32) {
     let scale = self.scale as f32;
     (x / scale, y / scale)
+  }
+
+  /// Marks a logical-pixel region as damaged for the next partial redraw.
+  ///
+  /// The runtime can forward the accumulated regions to
+  /// [`Renderer::render_dirty`](crate::Renderer::render_dirty) (after scaling
+  /// them to physical pixels) to redraw only the damaged area. Until
+  /// [`Ui::take_dirty_state`] is called for the first time, or after
+  /// [`Ui::invalidate_all`], the whole window must be redrawn.
+  pub fn invalidate_rect(&mut self, rect: Rect) {
+    if rect.is_empty() || self.needs_full_redraw {
+      return;
+    }
+    self.dirty_regions.push(rect);
+  }
+
+  /// Requests a full redraw on the next frame.
+  pub fn invalidate_all(&mut self) {
+    self.needs_full_redraw = true;
+    self.dirty_regions.clear();
+  }
+
+  /// Takes the dirty state for the next frame.
+  ///
+  /// Returns `None` when the whole window has to be redrawn, or
+  /// `Some(regions)` (possibly empty) with the logical-pixel regions that
+  /// changed since the last call.
+  pub fn take_dirty_state(&mut self) -> Option<Vec<Rect>> {
+    if self.needs_full_redraw {
+      self.needs_full_redraw = false;
+      self.dirty_regions.clear();
+      None
+    } else {
+      Some(std::mem::take(&mut self.dirty_regions))
+    }
+  }
+
+  /// Whether any full or partial invalidation is pending.
+  pub fn has_dirty_regions(&self) -> bool {
+    self.needs_full_redraw || !self.dirty_regions.is_empty()
   }
 
   /// Processes an input event. Callbacks are queued and returned by
@@ -1906,7 +2264,10 @@ impl Ui {
         if !node.layout.rect.contains(x, y) {
           continue;
         }
-        if matches!(node.kind, WidgetKind::Scroll { .. }) {
+        if matches!(
+          node.kind,
+          WidgetKind::Scroll { .. } | WidgetKind::VirtualList { .. }
+        ) {
           *found = Some(node.id);
         }
         if walk(&node.children, x, y, found, scale) {
@@ -1997,6 +2358,16 @@ impl Ui {
         let item = &menu.items[i];
         item.enabled && !item.separator && rect.contains(px, py)
       });
+      menu.submenu_hovered = menu
+        .submenu_item_rects
+        .iter()
+        .enumerate()
+        .position(|(i, rect)| {
+          menu
+            .submenu_items
+            .get(i)
+            .is_some_and(|item| item.enabled && !item.separator && rect.contains(px, py))
+        });
     }
   }
 
@@ -2074,6 +2445,52 @@ impl Ui {
     self.compute_overlays();
   }
 
+  fn close_menu_overlay(&mut self) {
+    self.menu_overlay = None;
+    self.menu_bar_active = None;
+  }
+
+  fn open_menu_bar_item(&mut self, id: WidgetId, idx: usize) {
+    let (items, anchor) = {
+      let Some(node) = self.node(id) else {
+        return;
+      };
+      let WidgetKind::MenuBar { menus } = &node.kind else {
+        return;
+      };
+      let Some(menu) = menus.get(idx) else {
+        return;
+      };
+      if menu.items.is_empty() {
+        return;
+      }
+      let rect = node.layout.rect;
+      let local = node
+        .layout
+        .item_rects
+        .get(idx)
+        .copied()
+        .unwrap_or(Rect::new(0.0, 0.0, 80.0, MENUBAR_H));
+      let anchor = (rect.x + local.x, rect.y + local.y + local.height + 2.0);
+      (menu.items.clone(), anchor)
+    };
+    self.menu_bar_active = Some((id, idx));
+    self.menu_overlay = Some(MenuOverlay {
+      node_id: id,
+      rect: Rect::default(),
+      item_rects: Vec::new(),
+      items,
+      hovered: None,
+      anchor: Some(anchor),
+      submenu_open: None,
+      submenu_rect: None,
+      submenu_item_rects: Vec::new(),
+      submenu_items: Vec::new(),
+      submenu_hovered: None,
+    });
+    self.compute_overlays();
+  }
+
   fn open_context_menu_at_pointer(&mut self, _now: Instant) {
     let Some((px, py)) = self.pointer else {
       return;
@@ -2101,12 +2518,20 @@ impl Ui {
       self.menu_overlay = None;
       return;
     }
+    self.menu_bar_active = None;
+    let anchor = Some(self.pointer.unwrap_or((8.0, 8.0)));
     self.menu_overlay = Some(MenuOverlay {
       node_id,
       rect: Rect::default(),
       item_rects: Vec::new(),
       items,
       hovered: None,
+      anchor,
+      submenu_open: None,
+      submenu_rect: None,
+      submenu_item_rects: Vec::new(),
+      submenu_items: Vec::new(),
+      submenu_hovered: None,
     });
     self.compute_overlays();
   }
@@ -2116,19 +2541,66 @@ impl Ui {
       return;
     };
 
-    // Context menu overlay gets priority.
-    if let Some(menu) = &self.menu_overlay {
-      if let Some(idx) = menu.item_rects.iter().enumerate().position(|(i, rect)| {
-        let item = &menu.items[i];
-        item.enabled && !item.separator && rect.contains(px, py)
-      }) {
-        let action = menu.items[idx].action.clone();
+    // Context menu / menu-bar popup overlay gets priority.
+    if self.menu_overlay.is_some() {
+      let mut invoke_action: Option<Action> = None;
+      let mut keep_open = false;
+      let anchored = self.menu_bar_active.is_some();
+      {
+        let menu = self.menu_overlay.as_ref().unwrap();
+        if let Some(idx) = menu
+          .submenu_item_rects
+          .iter()
+          .enumerate()
+          .position(|(i, rect)| {
+            let item = &menu.submenu_items[i];
+            item.enabled && !item.separator && rect.contains(px, py)
+          })
+        {
+          invoke_action = Some(menu.submenu_items[idx].action.clone());
+        } else if let Some(idx) = menu.item_rects.iter().enumerate().position(|(i, rect)| {
+          let item = &menu.items[i];
+          item.enabled && !item.separator && rect.contains(px, py)
+        }) {
+          if !menu.items[idx].submenu.is_empty() {
+            keep_open = true;
+          } else {
+            invoke_action = Some(menu.items[idx].action.clone());
+          }
+        } else if menu.submenu_rect.is_some_and(|r| r.contains(px, py)) {
+          keep_open = true;
+        }
+      }
+      if let Some(action) = invoke_action {
         self
           .pending_actions
           .push(Box::new(move || (action.lock().unwrap())()));
+        self.close_menu_overlay();
+        return;
       }
-      self.menu_overlay = None;
-      return;
+      if keep_open {
+        if let Some(menu) = self.menu_overlay.as_mut() {
+          if let Some(idx) = menu
+            .item_rects
+            .iter()
+            .position(|rect| rect.contains(px, py))
+          {
+            if !menu.items[idx].submenu.is_empty() {
+              menu.submenu_open = Some(idx);
+              menu.submenu_items = menu.items[idx].submenu.clone();
+              menu.submenu_hovered = None;
+            }
+          }
+        }
+        self.compute_overlays();
+        return;
+      }
+      self.close_menu_overlay();
+      if !anchored {
+        return;
+      }
+      // An anchored menu-bar popup continues with normal click handling so
+      // other menu titles can be selected directly.
     }
 
     // Dropdown overlay.
@@ -2198,7 +2670,7 @@ impl Ui {
     };
     let kind_tag = self.node(id).map(|n| match &n.kind {
       WidgetKind::TextInput { .. } | WidgetKind::TextArea { .. } => 1,
-      WidgetKind::Scroll { .. } => 2,
+      WidgetKind::Scroll { .. } | WidgetKind::VirtualList { .. } => 2,
       WidgetKind::Button { .. } => 3,
       WidgetKind::Checkbox { .. } => 4,
       WidgetKind::Radio { .. } => 5,
@@ -2207,6 +2679,9 @@ impl Ui {
       WidgetKind::Switch { .. } => 8,
       WidgetKind::Collapsible { .. } => 9,
       WidgetKind::Tabs { .. } => 10,
+      WidgetKind::MenuBar { .. } => 11,
+      WidgetKind::Table { .. } => 12,
+      WidgetKind::TreeView { .. } => 13,
       _ => 0,
     });
     match kind_tag {
@@ -2245,6 +2720,32 @@ impl Ui {
             state.scroll_drag = Some((py, scroll));
           }
         }
+        if let Some((rect, pad, item_h, count)) = self.node(id).and_then(|n| match &n.kind {
+          WidgetKind::VirtualList {
+            count, item_height, ..
+          } => Some((n.layout.rect, n.style.padding, *item_height, *count)),
+          _ => None,
+        }) {
+          let scroll = self.states.get(&id).map(|s| s.scroll).unwrap_or(0.0);
+          let content_h = count as f32 * item_h;
+          let over_scrollbar = content_h > rect.height + 0.5 && px >= rect.right() - 14.0;
+          let top = rect.y + pad.top;
+          if !over_scrollbar && py >= top && py < rect.bottom() - pad.bottom {
+            let row = (((py - top + scroll) / item_h.max(1.0)).floor()).max(0.0) as usize;
+            if row < count {
+              self.state_mut(id).index = row;
+              let cb = self.node(id).and_then(|n| match &n.kind {
+                WidgetKind::VirtualList { on_select, .. } => on_select.clone(),
+                _ => None,
+              });
+              if let Some(cb) = cb {
+                self
+                  .pending_actions
+                  .push(Box::new(move || (cb.lock().unwrap())(row)));
+              }
+            }
+          }
+        }
       }
       Some(3) | Some(4) | Some(5) => {
         self.focused = Some(id);
@@ -2272,6 +2773,104 @@ impl Ui {
         self.focus_time = Some(now);
         self.active = Some(id);
         self.pressed_on = Some(id);
+      }
+      Some(11) => {
+        let index = self.node(id).and_then(|n| {
+          let rect = n.layout.rect;
+          n.layout.item_rects.iter().position(|local| {
+            let abs = Rect::new(
+              rect.x + local.x,
+              rect.y + local.y,
+              local.width,
+              local.height,
+            );
+            abs.contains(px, py)
+          })
+        });
+        if let Some(idx) = index {
+          if self.menu_bar_active == Some((id, idx)) {
+            self.close_menu_overlay();
+          } else {
+            self.open_menu_bar_item(id, idx);
+          }
+        }
+      }
+      Some(12) => {
+        let info = self.node(id).and_then(|n| match &n.kind {
+          WidgetKind::Table { rows, .. } => Some((n.layout.rect, n.style.padding, rows.len())),
+          _ => None,
+        });
+        if let Some((rect, pad, rows_len)) = info {
+          let top = rect.y + pad.top + TABLE_HEADER_H;
+          if py >= top {
+            let row = (((py - top) / TABLE_ROW_H).floor()).max(0.0) as usize;
+            if row < rows_len {
+              self.state_mut(id).index = row;
+              let cb = self.node(id).and_then(|n| match &n.kind {
+                WidgetKind::Table { on_select, .. } => on_select.clone(),
+                _ => None,
+              });
+              if let Some(cb) = cb {
+                self
+                  .pending_actions
+                  .push(Box::new(move || (cb.lock().unwrap())(row)));
+              }
+            }
+          }
+        }
+      }
+      Some(13) => {
+        let info = self.node(id).and_then(|n| match &n.kind {
+          WidgetKind::TreeView { nodes, .. } => Some((
+            nodes.clone(),
+            n.layout.rect,
+            n.style.padding,
+            self
+              .states
+              .get(&id)
+              .map(|s| s.open_paths.clone())
+              .unwrap_or_default(),
+          )),
+          _ => None,
+        });
+        if let Some((nodes, rect, pad, open_paths)) = info {
+          let mut rows = Vec::new();
+          flatten_tree(&nodes, &open_paths, "", 0, &mut rows);
+          let top = rect.y + pad.top;
+          if py >= top {
+            let row_idx = (((py - top) / TREE_ROW_H).floor()).max(0.0) as usize;
+            if let Some(row) = rows.get(row_idx) {
+              let row_left = rect.x + pad.left;
+              let arrow_right = row_left + row.depth as f32 * 16.0 + 26.0;
+              if row.has_children && px <= arrow_right {
+                let path = row.path.clone();
+                let expanded = row.expanded;
+                let state = self.state_mut(id);
+                state
+                  .open_paths
+                  .retain(|p| p != &path && p != &format!("!{path}"));
+                if expanded {
+                  state.open_paths.push(format!("!{path}"));
+                } else {
+                  state.open_paths.push(path);
+                }
+                self.dirty_layout = true;
+              } else {
+                self.state_mut(id).index = row_idx;
+                let row_id = row.id.clone();
+                let cb = self.node(id).and_then(|n| match &n.kind {
+                  WidgetKind::TreeView { on_select, .. } => on_select.clone(),
+                  _ => None,
+                });
+                if let Some(cb) = cb {
+                  self
+                    .pending_actions
+                    .push(Box::new(move || (cb.lock().unwrap())(row_id)));
+                }
+              }
+            }
+          }
+        }
       }
       _ => {}
     }
@@ -2593,8 +3192,17 @@ impl Ui {
   fn handle_key(&mut self, key: Key, modifiers: Modifiers, now: Instant) {
     // Overlays first.
     if key == Key::Escape {
-      if let Some(menu) = self.menu_overlay.take() {
-        let _ = menu;
+      if let Some(menu) = self.menu_overlay.as_mut() {
+        if menu.submenu_open.is_some() {
+          menu.submenu_open = None;
+          menu.submenu_items.clear();
+          menu.submenu_rect = None;
+          menu.submenu_item_rects.clear();
+          menu.submenu_hovered = None;
+        } else {
+          self.menu_overlay = None;
+          self.menu_bar_active = None;
+        }
         return;
       }
       if let Some(overlay) = self.dropdown_overlay.take() {
@@ -2618,8 +3226,47 @@ impl Ui {
 
     if let Some(overlay) = &mut self.menu_overlay {
       let count = overlay.items.len();
-      if count > 0 {
-        let selectable = |item: &ContextMenuItem| item.enabled && !item.separator;
+      let selectable = |item: &ContextMenuItem| item.enabled && !item.separator;
+      let mut action: Option<Action> = None;
+      let mut close = false;
+      if let Some(sub_idx) = overlay.submenu_open {
+        let sub_count = overlay.submenu_items.len();
+        match key {
+          Key::Down | Key::Up => {
+            if sub_count > 0 {
+              let step: isize = if key == Key::Down { 1 } else { -1 };
+              if let Some(mut idx) = overlay.submenu_hovered {
+                for _ in 0..sub_count {
+                  idx = ((idx as isize + step).rem_euclid(sub_count as isize)) as usize;
+                  if selectable(&overlay.submenu_items[idx]) {
+                    overlay.submenu_hovered = Some(idx);
+                    break;
+                  }
+                }
+              } else {
+                overlay.submenu_hovered = overlay.submenu_items.iter().position(selectable);
+              }
+            }
+          }
+          Key::Enter | Key::Space => {
+            if let Some(idx) = overlay.submenu_hovered {
+              if idx < sub_count && selectable(&overlay.submenu_items[idx]) {
+                action = Some(overlay.submenu_items[idx].action.clone());
+              }
+            }
+            close = true;
+          }
+          Key::Left => {
+            overlay.submenu_open = None;
+            overlay.submenu_items.clear();
+            overlay.submenu_rect = None;
+            overlay.submenu_item_rects.clear();
+            overlay.submenu_hovered = None;
+          }
+          _ => {}
+        }
+        let _ = sub_idx;
+      } else if count > 0 {
         match key {
           Key::Down | Key::Up => {
             if let Some(mut idx) = overlay.hovered {
@@ -2635,19 +3282,45 @@ impl Ui {
               overlay.hovered = overlay.items.iter().position(selectable);
             }
           }
-          Key::Enter | Key::Space => {
+          Key::Right => {
             if let Some(idx) = overlay.hovered {
-              if selectable(&overlay.items[idx]) {
-                let action = overlay.items[idx].action.clone();
-                self
-                  .pending_actions
-                  .push(Box::new(move || (action.lock().unwrap())()));
+              if idx < count && !overlay.items[idx].submenu.is_empty() {
+                overlay.submenu_open = Some(idx);
+                overlay.submenu_items = overlay.items[idx].submenu.clone();
+                overlay.submenu_hovered = overlay.submenu_items.iter().position(selectable);
               }
             }
-            self.menu_overlay = None;
+          }
+          Key::Enter | Key::Space => {
+            if let Some(idx) = overlay.hovered {
+              if idx < count && selectable(&overlay.items[idx]) {
+                if !overlay.items[idx].submenu.is_empty() {
+                  overlay.submenu_open = Some(idx);
+                  overlay.submenu_items = overlay.items[idx].submenu.clone();
+                  overlay.submenu_hovered = overlay.submenu_items.iter().position(selectable);
+                } else {
+                  action = Some(overlay.items[idx].action.clone());
+                  close = true;
+                }
+              }
+            }
           }
           _ => {}
         }
+      }
+      if let Some(action) = action {
+        self
+          .pending_actions
+          .push(Box::new(move || (action.lock().unwrap())()));
+      }
+      if close {
+        self.menu_overlay = None;
+        self.menu_bar_active = None;
+      } else if key == Key::Right {
+        self.compute_overlays();
+      } else {
+        // refresh submenu geometry for keyboard selection
+        self.compute_overlays();
       }
       return;
     }
@@ -3323,11 +3996,16 @@ impl Ui {
           continue;
         }
         let extra = if item.checked.is_some() { 56.0 } else { 32.0 };
-        let w = fonts.line_width(None, &item.label, font_px) / scale + extra;
+        let mut w = fonts.line_width(None, &item.label, font_px) / scale + extra;
+        if !item.submenu.is_empty() {
+          w += 16.0;
+        }
         width = width.max(w);
       }
       let height: f32 = heights.iter().sum::<f32>() + pad * 2.0;
-      let (mut x, mut y) = pointer_pos.unwrap_or((8.0, 8.0));
+      let (mut x, mut y) = menu
+        .anchor
+        .unwrap_or_else(|| pointer_pos.unwrap_or((8.0, 8.0)));
       if x + width > viewport_w - 4.0 {
         x = (viewport_w - width - 4.0).max(4.0);
       }
@@ -3350,6 +4028,102 @@ impl Ui {
           item.enabled && !item.separator && r.contains(px, py)
         })
       });
+      let pointer_in_submenu = pointer_pos
+        .zip(menu.submenu_rect)
+        .is_some_and(|((px, py), r)| r.contains(px, py));
+      if let Some(idx) = menu.hovered {
+        if !menu.items[idx].submenu.is_empty() {
+          if menu.submenu_open != Some(idx) {
+            menu.submenu_open = Some(idx);
+            menu.submenu_items = menu.items[idx].submenu.clone();
+            menu.submenu_hovered = None;
+          }
+        } else if pointer_pos.is_some() && !pointer_in_submenu {
+          menu.submenu_open = None;
+          menu.submenu_items.clear();
+          menu.submenu_hovered = None;
+          menu.submenu_rect = None;
+          menu.submenu_item_rects.clear();
+        }
+      } else if pointer_pos.is_some() && !pointer_in_submenu && menu.submenu_open.is_some() {
+        menu.submenu_open = None;
+        menu.submenu_items.clear();
+        menu.submenu_hovered = None;
+        menu.submenu_rect = None;
+        menu.submenu_item_rects.clear();
+      }
+      if let Some(idx) = menu.submenu_open {
+        if let Some(item_rect) = menu.item_rects.get(idx).copied() {
+          if menu.submenu_items.is_empty() && !menu.items[idx].submenu.is_empty() {
+            menu.submenu_items = menu.items[idx].submenu.clone();
+          }
+          let sub_heights: Vec<f32> = menu
+            .submenu_items
+            .iter()
+            .map(|item| if item.separator { separator_h } else { item_h })
+            .collect();
+          let mut sub_w = 170.0f32;
+          for item in &menu.submenu_items {
+            if item.separator {
+              continue;
+            }
+            let extra = if item.checked.is_some() { 56.0 } else { 32.0 };
+            let w = fonts.line_width(None, &item.label, font_px) / scale + extra;
+            sub_w = sub_w.max(w);
+          }
+          let sub_h: f32 = sub_heights.iter().sum::<f32>() + pad * 2.0;
+          let mut sx = menu.rect.right() - 2.0;
+          if sx + sub_w > viewport_w - 4.0 {
+            sx = menu.rect.x - sub_w + 2.0;
+          }
+          sx = sx.max(4.0);
+          let mut sy = item_rect.y - pad;
+          if sy + sub_h > viewport_h - 4.0 {
+            sy = (viewport_h - sub_h - 4.0).max(4.0);
+          }
+          sy = sy.max(4.0);
+          let sub_rect = Rect::new(sx, sy, sub_w, sub_h);
+          let mut sub_rects = Vec::with_capacity(menu.submenu_items.len());
+          let mut cy = sy + pad;
+          for h in &sub_heights {
+            sub_rects.push(Rect::new(sx + pad, cy, sub_w - pad * 2.0, *h));
+            cy += *h;
+          }
+          menu.submenu_rect = Some(sub_rect);
+          menu.submenu_item_rects = sub_rects;
+          menu.submenu_hovered = pointer_pos.and_then(|(px, py)| {
+            menu
+              .submenu_item_rects
+              .iter()
+              .enumerate()
+              .position(|(i, r)| {
+                let item = &menu.submenu_items[i];
+                item.enabled && !item.separator && r.contains(px, py)
+              })
+          });
+        }
+      } else {
+        menu.submenu_rect = None;
+        menu.submenu_item_rects.clear();
+        menu.submenu_hovered = None;
+      }
+    }
+
+    // Toast notification geometry (bottom-right stack).
+    if !self.toasts.is_empty() {
+      let mut fonts = self.fonts.lock().unwrap();
+      let scale = self.scale as f32;
+      let font_px = 14.0 * scale;
+      let max_w = (viewport_w - 32.0).max(120.0);
+      let gap = 8.0;
+      let h = 38.0;
+      let total = self.toasts.len() as f32 * h + gap * self.toasts.len().saturating_sub(1) as f32;
+      let mut y = (viewport_h - 16.0 - total).max(8.0);
+      for toast in &mut self.toasts {
+        let w = (fonts.line_width(None, &toast.text, font_px) / scale + 40.0).clamp(150.0, max_w);
+        toast.rect = Rect::new((viewport_w - 16.0 - w).max(8.0), y, w, h);
+        y += h + gap;
+      }
     }
 
     // Tooltip overlay (shown after the hover delay).
@@ -3401,6 +4175,15 @@ impl Ui {
       .map(|t| now.saturating_duration_since(t).as_secs_f32().min(0.1))
       .unwrap_or(0.016);
     self.last_prepare = Some(now);
+    self.toasts.retain(|toast| match toast.shown_at {
+      None => true,
+      Some(shown) => now.saturating_duration_since(shown).as_millis() < toast.duration_ms as u128,
+    });
+    for toast in &mut self.toasts {
+      if toast.shown_at.is_none() {
+        toast.shown_at = Some(now);
+      }
+    }
 
     // 1. Smooth scrolling.
     let mut scroll_changed = false;
@@ -3507,6 +4290,10 @@ impl Ui {
       {
         animating = true;
       }
+    }
+
+    if !self.toasts.is_empty() {
+      animating = true;
     }
 
     // 3. Recompute hovered node if layout may have changed or pointer events
@@ -3616,6 +4403,13 @@ impl Ui {
           | WidgetKind::Tabs { .. }
           | WidgetKind::Collapsible { .. }
           | WidgetKind::Slider { .. }
+          | WidgetKind::Table {
+            on_select: Some(_),
+            ..
+          }
+          | WidgetKind::TreeView { .. }
+          | WidgetKind::VirtualList { .. }
+          | WidgetKind::MenuBar { .. }
       )
     };
     if let Some(modal) = &self.modal {
@@ -3645,7 +4439,10 @@ impl Ui {
 
 fn collect_scroll_max(node: &Node) -> Vec<(WidgetId, f32)> {
   let mut out = Vec::new();
-  if matches!(node.kind, WidgetKind::Scroll { .. }) {
+  if matches!(
+    node.kind,
+    WidgetKind::Scroll { .. } | WidgetKind::VirtualList { .. }
+  ) {
     let max_scroll = (node.layout.content_height - node.layout.rect.height).max(0.0);
     out.push((node.id, max_scroll));
   }
@@ -3704,7 +4501,11 @@ fn hit_node_any(node: &Node, x: f32, y: f32, clip: Option<Rect>) -> Option<Widge
     Some(c) => c.intersection(rect),
     None => rect,
   };
-  let child_clip = if node.style.clip || matches!(node.kind, WidgetKind::Scroll { .. }) {
+  let child_clip = if node.style.clip
+    || matches!(
+      node.kind,
+      WidgetKind::Scroll { .. } | WidgetKind::VirtualList { .. }
+    ) {
     Some(match clip {
       Some(c) => c.intersection(rect),
       None => rect,
@@ -3736,7 +4537,10 @@ fn hit_node_interactive(node: &Node, x: f32, y: f32, clip: Option<Rect>) -> Opti
     Some(c) => c.intersection(rect),
     None => rect,
   };
-  let child_clip = if matches!(node.kind, WidgetKind::Scroll { .. }) {
+  let child_clip = if matches!(
+    node.kind,
+    WidgetKind::Scroll { .. } | WidgetKind::VirtualList { .. }
+  ) {
     Some(effective_clip)
   } else {
     clip

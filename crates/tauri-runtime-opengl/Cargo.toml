@@ -19,6 +19,8 @@ winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 glutin = "0.32"
 glutin-winit = "0.5"
 glow = "0.16"
+accesskit = "0.25"
+accesskit_winit = "0.34"
 raw-window-handle = "0.6"
 cookie = "0.18"
 http = "1"

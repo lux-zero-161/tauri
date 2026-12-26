@@ -11,8 +11,9 @@ use std::{
 };
 
 use tauri_ui::{
-  AnimationSpec, ContainerStyle, ContextMenuItem, Icon, ImageFit, ImageSource, Key, Modifiers,
-  PointerButton, Ui, UiInput,
+  AccessibilityRole, AnimationSpec, ContainerStyle, ContextMenuItem, Icon, ImageFit, ImageSource,
+  Key, MenuBarMenu, Modifiers, PointerButton, TableColumn, TextSpan, TreeNode, Ui, UiInput, fr,
+  percent, px,
 };
 
 fn left_click(ui: &mut Ui, x: f32, y: f32, now: Instant) {
@@ -1039,4 +1040,347 @@ fn grid_template_height_percent_and_z_index() {
     );
   });
   ui2.prepare(Instant::now());
+}
+
+#[test]
+fn grid_tracks_support_px_fr_and_percent() {
+  let mut ui = Ui::new();
+  ui.set_viewport(400, 300, 1.0);
+  ui.apply(|ui| {
+    ui.column_with(ContainerStyle::new().padding(0.0).gap(0.0), |ui| {
+      ui.grid_tracks(
+        &[px(100.0), fr(1.0), percent(25.0)],
+        ContainerStyle::new().gap(0.0),
+        |ui| {
+          ui.checkbox("t1", "One", false, |_| {});
+          ui.checkbox("t2", "Two", false, |_| {});
+          ui.checkbox("t3", "Three", false, |_| {});
+        },
+      );
+    });
+  });
+  ui.prepare(Instant::now());
+  let t1 = ui.widget_rect("t1").unwrap();
+  let t2 = ui.widget_rect("t2").unwrap();
+  let t3 = ui.widget_rect("t3").unwrap();
+  assert!((t1.width - 100.0).abs() < 0.01);
+  assert!((t3.width - 100.0).abs() < 0.01);
+  assert!((t2.width - 200.0).abs() < 0.01);
+  assert!((t2.x - 100.0).abs() < 0.01);
+  assert!((t3.x - 300.0).abs() < 0.01);
+}
+
+#[test]
+fn height_percent_resolves_in_auto_height_parent() {
+  let mut ui = Ui::new();
+  ui.set_viewport(400, 300, 1.0);
+  ui.apply(|ui| {
+    ui.column_with(ContainerStyle::new().padding(0.0).gap(0.0), |ui| {
+      ui.checkbox("base", "Base", false, |_| {}).height(100.0);
+      ui.checkbox("half", "Half", false, |_| {})
+        .height_percent(30.0);
+    });
+  });
+  ui.prepare(Instant::now());
+  let base = ui.widget_rect("base").unwrap();
+  let half = ui.widget_rect("half").unwrap();
+  assert_eq!(base.height, 100.0);
+  // Natural content height of first pass is 100 + 24 = 124; 30% resolves to 37.2.
+  assert!(
+    (half.height - 37.2).abs() < 0.1,
+    "half height {}",
+    half.height
+  );
+}
+
+#[test]
+fn context_submenu_opens_and_runs_nested_action() {
+  let mut ui = Ui::new();
+  ui.set_viewport(500, 320, 1.0);
+  let hits = Arc::new(AtomicUsize::new(0));
+  let h = hits.clone();
+  ui.apply(|ui| {
+    ui.button("Menu", || {})
+      .context_menu(vec![ContextMenuItem::submenu(
+        "More",
+        vec![ContextMenuItem::new("Nested", move || {
+          h.fetch_add(1, Ordering::SeqCst);
+        })],
+      )]);
+  });
+  ui.prepare(Instant::now());
+  let (mx, my) = ui.rect_of_label("Menu").unwrap().center();
+  let now = Instant::now();
+  ui.handle_input(UiInput::PointerMoved { x: mx, y: my }, now);
+  ui.handle_input(
+    UiInput::PointerButton {
+      x: mx,
+      y: my,
+      button: PointerButton::Right,
+      pressed: true,
+      modifiers: Modifiers::default(),
+    },
+    now,
+  );
+  ui.prepare(now);
+  let items = ui.context_menu_item_rects();
+  assert_eq!(items.len(), 1);
+  let (ix, iy) = items[0].center();
+  ui.handle_input(UiInput::PointerMoved { x: ix, y: iy }, now);
+  ui.prepare(now);
+  let sub = ui.context_submenu_item_rects();
+  assert_eq!(sub.len(), 1);
+  let (sx, sy) = sub[0].center();
+  left_click(&mut ui, sx, sy, now + Duration::from_millis(16));
+  run_actions(&mut ui);
+  assert_eq!(hits.load(Ordering::SeqCst), 1);
+  assert!(ui.context_menu_item_rects().is_empty());
+}
+
+#[test]
+fn menu_bar_table_tree_virtual_list_and_toast() {
+  let mut ui = Ui::new();
+  ui.set_viewport(600, 420, 1.0);
+  let menu_hits = Arc::new(AtomicUsize::new(0));
+  let table_rows = Arc::new(Mutex::new(Vec::new()));
+  let tree_sel = Arc::new(Mutex::new(String::new()));
+  let vlist = Arc::new(Mutex::new(Vec::new()));
+  let mh = menu_hits.clone();
+  let tr = table_rows.clone();
+  let ts = tree_sel.clone();
+  let vl = vlist.clone();
+  ui.apply(|ui| {
+    ui.column_with(ContainerStyle::new().padding(8.0).gap(6.0), |ui| {
+      ui.menu_bar(
+        "bar",
+        vec![MenuBarMenu::new(
+          "File",
+          vec![ContextMenuItem::new("Open", move || {
+            mh.fetch_add(1, Ordering::SeqCst);
+          })],
+        )],
+      );
+      ui.table(
+        "tbl",
+        &[
+          TableColumn::new("Name").weight(2.0),
+          TableColumn::new("Size").width(80.0),
+        ],
+        vec![
+          vec!["a.txt".into(), "1 KB".into()],
+          vec!["b.txt".into(), "2 KB".into()],
+        ],
+        None,
+        move |row| tr.lock().unwrap().push(row),
+      );
+      ui.tree_view(
+        "tree",
+        vec![
+          TreeNode::new("root", "Root")
+            .expanded(true)
+            .child(TreeNode::new("child", "Child")),
+        ],
+        None,
+        move |id| *ts.lock().unwrap() = id,
+      );
+      ui.virtual_list(
+        "vlist",
+        100,
+        24.0,
+        96.0,
+        move |idx| vl.lock().unwrap().push(idx),
+        |idx| format!("Row {idx}"),
+      );
+    });
+  });
+  ui.prepare(Instant::now());
+
+  // Menu bar: click title, then click item.
+  let titles = ui.menu_bar_title_rects("bar");
+  assert_eq!(titles.len(), 1);
+  let (tx, ty) = titles[0].center();
+  let now = Instant::now();
+  left_click(&mut ui, tx, ty, now);
+  ui.prepare(now);
+  let items = ui.context_menu_item_rects();
+  assert_eq!(items.len(), 1);
+  let (ix, iy) = items[0].center();
+  left_click(&mut ui, ix, iy, now + Duration::from_millis(20));
+  run_actions(&mut ui);
+  assert_eq!(menu_hits.load(Ordering::SeqCst), 1);
+
+  // Table row click.
+  let tbl = ui.widget_rect("tbl").unwrap();
+  let row_y = tbl.y + tbl.height.min(32.0) + 32.0 + 30.0 + 15.0;
+  let _ = row_y;
+  let table_top = tbl.y + 32.0; // padding top default 0 on table
+  left_click(
+    &mut ui,
+    tbl.x + 40.0,
+    table_top + 30.0 * 1.0 + 15.0,
+    now + Duration::from_millis(40),
+  );
+  run_actions(&mut ui);
+  assert_eq!(*table_rows.lock().unwrap(), vec![1]);
+
+  // Tree: collapse root via arrow, then expand again.
+  let tree = ui.widget_rect("tree").unwrap();
+  let h0 = tree.height;
+  left_click(
+    &mut ui,
+    tree.x + 10.0,
+    tree.y + 4.0 + 13.0,
+    now + Duration::from_millis(60),
+  );
+  ui.prepare(now + Duration::from_millis(70));
+  let tree_collapsed = ui.widget_rect("tree").unwrap();
+  assert!(
+    tree_collapsed.height < h0,
+    "{} !< {}",
+    tree_collapsed.height,
+    h0
+  );
+  left_click(
+    &mut ui,
+    tree.x + 10.0,
+    tree.y + 4.0 + 13.0,
+    now + Duration::from_millis(80),
+  );
+  ui.prepare(now + Duration::from_millis(90));
+  let tree2 = ui.widget_rect("tree").unwrap();
+  assert!((tree2.height - h0).abs() < 0.01);
+  // Click the child row label.
+  left_click(
+    &mut ui,
+    tree2.x + 60.0,
+    tree2.y + 4.0 + 26.0 + 13.0,
+    now + Duration::from_millis(100),
+  );
+  run_actions(&mut ui);
+  assert_eq!(*tree_sel.lock().unwrap(), "child");
+
+  // Virtual list: scroll and click.
+  let vl_rect = ui.widget_rect("vlist").unwrap();
+  ui.handle_input(
+    UiInput::PointerMoved {
+      x: vl_rect.x + 20.0,
+      y: vl_rect.y + 20.0,
+    },
+    now + Duration::from_millis(120),
+  );
+  ui.handle_input(
+    UiInput::MouseWheel { y: -72.0 },
+    now + Duration::from_millis(121),
+  );
+  for step in 0..60 {
+    ui.prepare(now + Duration::from_millis(130 + step * 16));
+  }
+  let vl_rect = ui.widget_rect("vlist").unwrap();
+  left_click(
+    &mut ui,
+    vl_rect.x + 30.0,
+    vl_rect.y + 5.0,
+    now + Duration::from_millis(1300),
+  );
+  run_actions(&mut ui);
+  let picked = vlist.lock().unwrap().clone();
+  assert_eq!(picked.len(), 1);
+  assert!(
+    picked[0] >= 2,
+    "expected scrolled selection, got {picked:?}"
+  );
+
+  // Toast lifecycle.
+  let t0 = Instant::now();
+  ui.toast("Saved", 500);
+  ui.prepare(t0);
+  assert_eq!(ui.toast_rects().len(), 1);
+  ui.prepare(t0 + Duration::from_millis(600));
+  assert!(ui.toast_rects().is_empty());
+}
+
+#[test]
+fn rich_text_and_custom_widget_layout() {
+  let mut ui = Ui::new();
+  ui.set_viewport(300, 200, 1.0);
+  ui.apply(|ui| {
+    ui.column_with(ContainerStyle::new().padding(0.0).gap(4.0), |ui| {
+      ui.rich_text_with(
+        vec![
+          TextSpan::new("Hello ").color(tauri_ui::Color::from_hex(0xff0000)),
+          TextSpan::new("world").weight(tauri_ui::FontWeight::Bold),
+        ],
+        false,
+      );
+      ui.custom("custom", 80.0, 40.0, |_| {});
+    });
+  });
+  ui.prepare(Instant::now());
+  let custom = ui.widget_rect("custom").unwrap();
+  assert_eq!((custom.width, custom.height), (80.0, 40.0));
+}
+
+#[test]
+fn accessibility_tree_and_accesskit_update() {
+  let mut ui = Ui::new();
+  ui.set_viewport(400, 300, 1.0);
+  let toggled = Arc::new(AtomicUsize::new(0));
+  let t = toggled.clone();
+  ui.apply(|ui| {
+    ui.column(|ui| {
+      ui.heading("Settings");
+      ui.button("Save", || {});
+      ui.checkbox("opt", "Enable option", true, move |_| {
+        t.fetch_add(1, Ordering::SeqCst);
+      });
+      ui.text_input("name", "Ada", "Name", |_| {});
+    });
+  });
+  ui.prepare(Instant::now());
+  let tree = ui.accessibility_tree();
+  let root = &tree[0];
+  assert_eq!(root.role, AccessibilityRole::Generic);
+  let flat = root.flatten();
+  let roles: Vec<AccessibilityRole> = flat.iter().map(|n| n.role).collect();
+  assert!(roles.contains(&AccessibilityRole::Heading));
+  assert!(roles.contains(&AccessibilityRole::Button));
+  assert!(roles.contains(&AccessibilityRole::Checkbox));
+  assert!(roles.contains(&AccessibilityRole::TextInput));
+  let checkbox = flat
+    .iter()
+    .find(|n| n.role == AccessibilityRole::Checkbox)
+    .unwrap();
+  assert_eq!(checkbox.label, "Enable option");
+  assert_eq!(checkbox.checked, Some(true));
+  let input = flat
+    .iter()
+    .find(|n| n.role == AccessibilityRole::TextInput)
+    .unwrap();
+  assert_eq!(input.value.as_deref(), Some("Ada"));
+
+  #[cfg(feature = "accesskit")]
+  {
+    let update = ui.accesskit_tree_update();
+    assert!(update.tree.is_some());
+    assert!(update.nodes.len() >= 5);
+  }
+}
+
+#[test]
+fn dirty_region_tracking() {
+  let mut ui = Ui::new();
+  ui.set_viewport(200, 200, 1.0);
+  ui.apply(|ui| {
+    ui.button("B", || {});
+  });
+  // Initial state requires a full redraw.
+  assert!(ui.take_dirty_state().is_none());
+  ui.invalidate_rect(tauri_ui::Rect::new(5.0, 6.0, 20.0, 10.0));
+  ui.invalidate_rect(tauri_ui::Rect::new(30.0, 0.0, 5.0, 5.0));
+  assert!(ui.has_dirty_regions());
+  let regions = ui.take_dirty_state().expect("partial dirty regions");
+  assert_eq!(regions.len(), 2);
+  assert!(!ui.has_dirty_regions());
+  ui.invalidate_all();
+  assert!(ui.take_dirty_state().is_none());
 }

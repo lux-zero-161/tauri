@@ -14,6 +14,10 @@ rust-version.workspace = true
 [dependencies]
 glow = "0.16"
 fontdue = "0.9"
+rustybuzz = "0.20"
+unicode-bidi = "0.3"
+swash = { version = "0.2", default-features = false, features = ["std", "scale", "render"] }
+accesskit = { version = "0.25", optional = true }
 arboard = { version = "3", default-features = false }
 image = { version = "0.25", default-features = false, features = [
   "png",
@@ -23,6 +27,10 @@ image = { version = "0.25", default-features = false, features = [
   "webp",
 ] }
 log = "0.4"
+
+[features]
+default = ["accesskit"]
+accesskit = ["dep:accesskit"]
 
 [dev-dependencies]
 serde_json = "1"
